@@ -57,6 +57,14 @@ risiko per file berdasarkan path/nama: `auth`, `payment`, `database`,
 Area risiko inilah yang memberi tahu model (dan kamu) bagian mana
 yang pantas dibaca paling teliti.
 
+Catatan git-lock: semua operasi git reviewer adalah read-only.
+Bila `.git/index.lock` ada (kemungkinan `git add`/`commit` lain
+sedang berjalan), reviewer **menunggu sebentar** (maks. 15 detik,
+dapat diatur lewat env `REVIEWER_INDEX_LOCK_TIMEOUT_MS`) lalu
+prosedur-prosedur git-nya jalan normal; bila lock tidak hilang,
+balasannya error berjenis `index_locked` dengan pesan jelas —
+bukan hang dan bukan lock yang sengaja ditinggalkan reviewer.
+
 ### `reviewer_code` — pola soal kualitas code
 
 Pola deterministik per file (bukan penilaian logika — itu tugas model

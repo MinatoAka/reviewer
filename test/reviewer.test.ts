@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { classifyAreas, compareVariants, detectRepoRoot, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
+import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
@@ -693,5 +693,51 @@ describe("regresi audit R7/R8: varian go.mod bersarang, symlink, receiver", () =
     assert.equal(out.only_in_a.files.length, 500)
     assert.equal(out.only_in_a_counts.files, 505)
     assert.equal(out.truncated, true)
+  })
+})
+
+describe("git index.lock sadar (ronde 2 #6)", () => {
+  function gitRepoFixture(): string {
+    const root = tempRoot()
+    const run = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    run("init", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    fs.writeFileSync(path.join(root, "a.go"), "package a\n")
+    run("add", "-A")
+    run("commit", "-m", "awal")
+    return root
+  }
+
+  test("index.lock terdeteksi terstruktur; pesan jelas dan bisa ditindaklanjuti", async () => {
+    const root = gitRepoFixture()
+    const lockPath = path.join(root, ".git/index.lock")
+    fs.writeFileSync(lockPath, "")
+    assert.equal(findGitIndexLock(root), lockPath)
+    const prev = process.env.REVIEWER_INDEX_LOCK_TIMEOUT_MS
+    process.env.REVIEWER_INDEX_LOCK_TIMEOUT_MS = "300"
+    try {
+      const detected = await detectRepoRoot(root)
+      assert.ok("error" in detected, JSON.stringify(detected))
+      if ("error" in detected) {
+        assert.equal(detected.errorKind, "index_locked")
+        assert.match(detected.error, /index\.lock/)
+      }
+      const scope = await reviewerScope(root, {})
+      assert.equal(scope.ok, false)
+      if (!scope.ok) assert.match(scope.error ?? "", /index\.lock/)
+      // Reviewer tidak pernah memperburuk keadaan: lock yang sama masih ada persis.
+      assert.ok(fs.existsSync(lockPath))
+    } finally {
+      if (prev === undefined) delete process.env.REVIEWER_INDEX_LOCK_TIMEOUT_MS
+      else process.env.REVIEWER_INDEX_LOCK_TIMEOUT_MS = prev
+    }
+  })
+
+  test("tanpa lock, detectRepoRoot normal kembali", async () => {
+    const root = gitRepoFixture()
+    assert.equal(findGitIndexLock(root), undefined)
+    const detected = await detectRepoRoot(root)
+    assert.ok(!("error" in detected), JSON.stringify(detected))
   })
 })

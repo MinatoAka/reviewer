@@ -94,7 +94,58 @@ export async function runCapture(opts: {
   })
 }
 
+/** Path .git/index.lock bila ada di repo yang membungkus cwd (termasuk gitdir dari file .git). */
+export function findGitIndexLock(cwd: string): string | undefined {
+  let dir = path.resolve(cwd)
+  for (;;) {
+    const gitPath = path.join(dir, ".git")
+    try {
+      const st = fs.statSync(gitPath)
+      let gitDir: string | undefined
+      if (st.isDirectory()) gitDir = gitPath
+      else if (st.isFile()) {
+        const m = fs.readFileSync(gitPath, "utf8").match(/^gitdir:\s*(.+)$/m)
+        if (m) gitDir = path.resolve(dir, m[1].trim())
+      }
+      if (gitDir) {
+        const lock = path.join(gitDir, "index.lock")
+        return fs.existsSync(lock) ? lock : undefined
+      }
+    } catch {}
+    const parent = path.dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+/**
+ * Tunggu index.lock hilang (operasi git lain — mis. commit agen —
+ * sedang berjalan), maksimal timeout dari env
+ * REVIEWER_INDEX_LOCK_TIMEOUT_MS (default 15000). Mengembalikan
+ * pesan error jelas bila timeout/abort; undefined bila bebas.
+ * Reviewer sendiri hanya menjalankan git read-only dan tidak pernah
+ * membuat/meninggalkan lock.
+ */
+async function waitForGitIndexLock(cwd: string, signal?: AbortSignal): Promise<string | undefined> {
+  const envTimeout = Number(process.env.REVIEWER_INDEX_LOCK_TIMEOUT_MS)
+  const timeoutMs = Number.isFinite(envTimeout) && envTimeout >= 100 && envTimeout <= 60000 ? envTimeout : 15000
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const lock = findGitIndexLock(cwd)
+    if (!lock) return undefined
+    if (signal?.aborted) return `dibatalkan saat menunggu ${lock}`
+    if (Date.now() >= deadline) {
+      return `index.lock ada di ${lock} — operasi git lain mungkin sedang berjalan (reviewer menunggu ${Math.round(timeoutMs / 1000)}s). Bila tidak ada proses git yang hidup, file itu lock basi: hapus manual lalu coba lagi.`
+    }
+    await new Promise((r) => setTimeout(r, 250))
+  }
+}
+
 async function git(root: string, args: string[], signal?: AbortSignal): Promise<CaptureResult> {
+  const lockError = await waitForGitIndexLock(root, signal)
+  if (lockError) {
+    return { code: null, output: "", timedOut: false, aborted: signal?.aborted ?? false, spawnError: lockError }
+  }
   return runCapture({ program: "git", args, cwd: root, timeoutMs: 30000, signal })
 }
 
@@ -178,7 +229,7 @@ function relFromRoot(rootAbs: string, abs: string, logicalAbs?: string): string 
   return rel || "."
 }
 
-export type DetectRepoErrorKind = "outside_or_invalid" | "not_git" | "no_repo" | "multi_repo"
+export type DetectRepoErrorKind = "outside_or_invalid" | "not_git" | "no_repo" | "multi_repo" | "index_locked"
 
 export interface DetectRepoError {
   error: string
@@ -217,12 +268,14 @@ export async function detectRepoRoot(
     const resolved = resolveInside(root, inputRepo)
     if (!resolved) return detectError(`repo di luar proyek atau tidak valid: ${inputRepo}`, "outside_or_invalid")
     const check = await git(resolved.abs, ["rev-parse", "--show-toplevel"], signal)
+    if (check.spawnError?.includes("index.lock")) return detectError(check.spawnError, "index_locked")
     if (check.code !== 0 || !check.output.trim()) return detectError(`bukan git repository: ${inputRepo}`, "not_git")
     const logical = path.resolve(check.output.trim())
     const abs = realpathOrResolve(logical)
     return { abs, rel: relFromRoot(rootAbs, abs, logical) }
   }
   const top = await git(rootAbs, ["rev-parse", "--show-toplevel"], signal)
+  if (top.spawnError?.includes("index.lock")) return detectError(top.spawnError, "index_locked")
   if (top.code === 0 && top.output.trim()) {
     const logical = path.resolve(top.output.trim())
     const abs = realpathOrResolve(logical)
@@ -299,7 +352,7 @@ export async function resolveFindingsRoot(
 ): Promise<SharedRoot | DetectRepoError> {
   const detected = await detectRepoRoot(root, inputRepo, signal)
   if ("error" in detected) {
-    if (!inputRepo && detected.errorKind !== "multi_repo") {
+    if (!inputRepo && detected.errorKind !== "multi_repo" && detected.errorKind !== "index_locked") {
       return { abs: realpathOrResolve(path.resolve(root)), rel: ".", isRepo: false }
     }
     return detected
