@@ -17,9 +17,9 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 19
+ℹ tests 21
 ℹ suites 4
-ℹ pass 19
+ℹ pass 21
 ℹ fail 0
 ```
 

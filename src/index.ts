@@ -1,8 +1,11 @@
 import { Plugin } from "@opencode/plugin"
+import * as fs from "node:fs"
 import {
   collectCodeFiles,
+  compareVariants,
   detectRepoRoot,
   extractAgentsRules,
+  resolveInside,
   reviewerScope,
   runFormatters,
   scanCode,
@@ -192,29 +195,113 @@ function buildTools(state: State) {
 
   const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
 
-  const report = async (input: any, ctx: any) => {
-    const detected = await detectRepoRoot(
-      root,
-      typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined,
-      ctx?.signal,
-    )
-    let findingsRoot = root
+  async function findingsRootFor(input: any, ctx: any): Promise<{ abs: string } | { error: string }> {
+    const repoInput = typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined
+    const detected = await detectRepoRoot(root, repoInput, ctx?.signal)
     if ("error" in detected) {
-      const explicitRepo = typeof input?.repo === "string" && input.repo.trim()
-      if (explicitRepo || detected.error.includes("beberapa repository")) {
-        return jsonResult({
-          ok: false,
-          gate: "fail",
-          counts: { high: 0, medium: 0, low: 0, total: 0 },
-          findings: [],
-          error: detected.error,
-        })
-      }
+      if (repoInput || detected.error.includes("beberapa repository")) return { error: detected.error }
       // bukan repo git: temuan dari pemindaian file eksplisit tersimpan di root sesi
-    } else {
-      findingsRoot = detected.abs
+      return { abs: root }
     }
-    const byCategory = loadFindings(findingsRoot)
+    return { abs: detected.abs }
+  }
+
+  const record = async (input: any, ctx: any) => {
+    const raw = Array.isArray(input?.findings) ? input.findings : []
+    if (!raw.length || raw.length > 100) {
+      return jsonResult({ ok: false, added: 0, total: 0, error: "findings wajib berupa array 1-100 item" })
+    }
+    const validated: Finding[] = []
+    for (let i = 0; i < raw.length; i++) {
+      const f = raw[i] ?? {}
+      const file = typeof f.file === "string" ? f.file.trim() : ""
+      const line = f.line
+      const severity = typeof f.severity === "string" ? f.severity : ""
+      const type = typeof f.type === "string" ? f.type.trim() : ""
+      const message = typeof f.message === "string" ? f.message.trim() : ""
+      const valid =
+        file.length > 0 &&
+        file.length <= 300 &&
+        !file.startsWith("/") &&
+        !/^[A-Za-z]:/.test(file) &&
+        !file.includes("://") &&
+        Number.isInteger(line) &&
+        line >= 1 &&
+        (severity === "high" || severity === "medium" || severity === "low") &&
+        /^[a-z][a-z0-9_]*$/i.test(type) &&
+        message.length >= 3 &&
+        message.length <= 300
+      if (!valid) {
+        return jsonResult({ ok: false, added: 0, total: 0, error: `temuan ke-${i + 1} tidak valid (file relatif, line>=1, severity high|medium|low, type slug, message 3-300 char)` })
+      }
+      validated.push({ file, line, severity, type, message })
+    }
+    const target = await findingsRootFor(input, ctx)
+    if ("error" in target) return jsonResult({ ok: false, added: 0, total: 0, error: target.error })
+    const existing = loadFindings(target.abs).manual ?? []
+    const keyOf = (f: Finding) => `${f.file}:${f.line}:${f.type}:${f.message}`
+    const seen = new Set(existing.map(keyOf))
+    const merged = [...existing]
+    let added = 0
+    for (const f of validated) {
+      if (seen.has(keyOf(f))) continue
+      seen.add(keyOf(f))
+      merged.push(f)
+      added++
+    }
+    try {
+      saveCategory(target.abs, "manual", merged)
+    } catch (err) {
+      return jsonResult({ ok: false, added: 0, total: existing.length, error: `gagal menyimpan temuan: ${(err as Error).message}` })
+    }
+    return jsonResult({ ok: true, added, total: merged.length })
+  }
+
+  const variants = async (input: any) => {
+    const aInput = typeof input?.a === "string" ? input.a.trim() : ""
+    const bInput = typeof input?.b === "string" ? input.b.trim() : ""
+    if (!aInput || !bInput) return jsonResult({ ok: false, error: "input a dan b (direktori proyek) wajib diisi" })
+    const resolveDir = (value: string, label: string) => {
+      const resolved = resolveInside(root, value)
+      if (!resolved) return { error: `${label} di luar proyek sesi atau tidak valid: ${value}` }
+      try {
+        if (!fs.statSync(resolved.abs).isDirectory()) return { error: `${label} bukan direktori: ${value}` }
+      } catch {
+        return { error: `${label} tidak ditemukan: ${value}` }
+      }
+      return { resolved }
+    }
+    const aRes = resolveDir(aInput, "a")
+    if ("error" in aRes) return jsonResult({ ok: false, error: aRes.error })
+    const bRes = resolveDir(bInput, "b")
+    if ("error" in bRes) return jsonResult({ ok: false, error: bRes.error })
+    const allow = (v: unknown): string[] =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 200) : []
+    const cmp = compareVariants(aRes.resolved.abs, bRes.resolved.abs, allow(input?.allowAOnly), allow(input?.allowBOnly))
+    return jsonResult({
+      ok: true,
+      a: { path: aRes.resolved.rel, files: cmp.a.files.length, functions: cmp.a.functions.length },
+      b: { path: bRes.resolved.rel, files: cmp.b.files.length, functions: cmp.b.functions.length },
+      only_in_a: cmp.onlyInA,
+      only_in_b: cmp.onlyInB,
+      shared_files: cmp.sharedFiles,
+      shared_functions: cmp.sharedFunctions,
+      ...(cmp.truncated ? { truncated: true } : {}),
+    })
+  }
+
+  const report = async (input: any, ctx: any) => {
+    const target = await findingsRootFor(input, ctx)
+    if ("error" in target) {
+      return jsonResult({
+        ok: false,
+        gate: "fail",
+        counts: { high: 0, medium: 0, low: 0, total: 0 },
+        findings: [],
+        error: target.error,
+      })
+    }
+    const byCategory = loadFindings(target.abs)
     const all = Object.values(byCategory).flat()
     if (!Object.keys(byCategory).length) {
       return jsonResult({
@@ -243,7 +330,7 @@ function buildTools(state: State) {
     })
   }
 
-  return { scope, code, security, performance, style, report }
+  return { scope, code, security, performance, style, report, record, variants }
 }
 
 export default Plugin.define({
@@ -483,6 +570,81 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.report,
+      })
+      editor.add({
+        name: "record",
+        description:
+          "Record manual/semantic review findings (logic bugs, edge cases) into this project's findings store so reviewer_report's gate includes them. Duplicates are ignored.",
+        input: {
+          type: "object",
+          properties: {
+            findings: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  file: { type: "string", description: "Project-relative file path" },
+                  line: { type: "integer", minimum: 1 },
+                  severity: { type: "string", enum: ["high", "medium", "low"] },
+                  type: { type: "string", description: "Slug like logic_bug, edge_case, race_risk" },
+                  message: { type: "string" },
+                },
+                required: ["file", "line", "severity", "type", "message"],
+                additionalProperties: false,
+              },
+            },
+            repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" },
+          },
+          required: ["findings"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            added: { type: "number" },
+            total: { type: "number" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.record,
+      })
+      editor.add({
+        name: "variants",
+        description:
+          "Compare two project directories (e.g. an OSS variant vs a premium variant): files, functions, and Go dependencies present on only one side, minus allowAOnly/allowBOnly prefixes.",
+        input: {
+          type: "object",
+          properties: {
+            a: { type: "string", description: "First project directory inside the session root" },
+            b: { type: "string", description: "Second project directory inside the session root" },
+            allowAOnly: { type: "array", items: { type: "string" }, description: "Path/function prefixes allowed to exist only in a (e.g. premium/*)" },
+            allowBOnly: { type: "array", items: { type: "string" }, description: "Path/function prefixes allowed to exist only in b" },
+          },
+          required: ["a", "b"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            a: { type: "object", additionalProperties: true },
+            b: { type: "object", additionalProperties: true },
+            only_in_a: { type: "object", additionalProperties: true },
+            only_in_b: { type: "object", additionalProperties: true },
+            shared_files: { type: "number" },
+            shared_functions: { type: "number" },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.variants,
       })
     })
   },

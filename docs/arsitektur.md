@@ -87,10 +87,18 @@ naming khusus Go memperlakukan PascalCase exported dan camelCase
 unexported sebagai sama-sama idiomatis; yang ditandai hanya
 snake_case.
 
+Temuan manual masuk lewat `reviewer_record` ke kategori `manual`
+di store yang sama (validasi batch penuh dulu, dedupe persis),
+sehingga model yang menilai logika/edge-case bisa ikut digerbangkan
+report tanpa berpura-pura regex yang menemukan itu. Perbandingan
+varian (`compareVariants`) menginventarisasi file/fungsi/require
+Go dari dua direktori dan melaporkan selisihnya dikurangi
+allowlist per sisi — murni pembacaan filesystem, tanpa git.
+
 ## Keputusan desain
 
 - **Terpisah dari builder, default tersembunyi.** Builder sudah
-  menanggung 16 tool; reviewer yang selalu tampil akan menggemukkan
+  menanggung 23 tool; reviewer yang selalu tampil akan menggemukkan
   skema setiap sesi coding. Auto on/off berbasis niat memberi
   keduanya: nol biaya saat tidak dipakai, muncul tepat saat review
   dimulai.

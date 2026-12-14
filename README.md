@@ -34,6 +34,8 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_security` | Pola keamanan code biasa: injeksi SQL/command, kripto lemah, TLS verify off, CORS wildcard, deserialisasi tak aman, SSRF & traversal shapes. (Secrets ter-hardcode tetap domain `builder_audit_secrets`.) |
 | `reviewer_performance` | Hotspot: query/fetch di dalam loop (curiga N+1), `SELECT *`, query tanpa LIMIT, blocking sync call, nested loop, alokasi di loop. |
 | `reviewer_style` | Jalankan formatter/linter proyek (`gofmt`, `go vet`, script `lint`) dan parse hasilnya, ekstrak aturan AGENTS.md, cek konsistensi nama fungsi. |
+| `reviewer_record` | Catat temuan manual/semantik (bug logika, edge case) ke store yang sama agar ikut ke gerbang report. |
+| `reviewer_variants` | Bandingkan dua varian proyek (mis. OSS vs premium): file, fungsi, dan dependensi yang hanya ada di satu sisi, dengan allowlist sisi. |
 | `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
 
 Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
@@ -50,7 +52,7 @@ reviewer/
 │   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 6 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   └── store.ts               Penyimpanan temuan .reviewer/findings.json
-├── test/reviewer.test.ts      19 test (pure logic + wiring + hook + git fixture + autodetect repo)
+├── test/reviewer.test.ts      21 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

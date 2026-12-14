@@ -124,9 +124,33 @@ Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:
    sama-sama idiomatis sehingga tidak saling bertentangan — yang
    ditandai hanya snake_case.
 
+### `reviewer_record` `{findings, repo?}` → `{ok, added, total}`
+
+Mencatat temuan manual/semantik (bug logika, edge case — hal yang
+memang tidak bisa dideteksi pola statis) ke store yang sama dengan
+scanner, supaya `reviewer_report` ikut menggerbangkannya. Setiap
+temuan wajib `{file (relatif), line ≥1, severity high|medium|low,
+type slug, message}`; satu item tidak valid menolak seluruh batch.
+Duplikat persis (file:line:type:message) diabaikan
+(`added` hanya menghitung yang benar-benar baru).
+
+### `reviewer_variants` `{a, b, allowAOnly?, allowBOnly?}`
+
+Membandingkan dua direktori proyek — pola pakainya varian OSS vs
+premium dari produk yang sama. Menginventarisasi file, nama fungsi
+per file (JS/TS, Python, Go, Rust), dan require `go.mod` dari kedua
+sisi, lalu melaporkan yang hanya ada di satu sisi
+(`only_in_a`/`only_in_b`: files, functions, goRequires) plus jumlah
+yang bersama. `allowAOnly`/`allowBOnly` adalah daftar prefix/path/
+nama yang memang boleh hanya ada di sisi itu (mis. fitur premium)
+dan dikeluarkan dari laporan — sisanya adalah divergensi yang
+layak ditinjau: fitur hilang di tengah jalan atau bocor ke varian
+yang salah.
+
 ### `reviewer_report` `{}`
 
-Menggabungkan temuan tersimpan dari keempat scanner menjadi satu
+Menggabungkan temuan tersimpan dari semua kategori (scanner +
+temuan manual `reviewer_record`) menjadi satu
 laporan: `gate` adalah `fail` bila ada satu pun severity `high`,
 selain itu `pass`; `counts` (high/medium/low/total) dan daftar temuan
 terurut severity lalu file:line (maks. 100). Belum ada temuan
@@ -142,8 +166,8 @@ dulu. Hasil report inilah yang layak dibaca sebelum
    `reviewer_performance`, `reviewer_style` pada scope yang sama.
 4. Model membaca file-file berisiko (packet-nya dari scope) dan
    menilai logika/edge case-nya — bagian yang memang tidak bisa
-   dilakukan regex; temuan manualnya bisa dibantu dicatat lewat
-   kategori scanner yang relevan bila ingin masuk laporan.
+   dilakukan regex; catat temuannya lewat `reviewer_record` supaya
+   ikut ke gerbang report.
 5. `reviewer_report` — gerbangnya: `fail` berarti bereskan dulu
    severity high sebelum lanjut ke deployer.
 6. `/review-off` bila sesi lanjut ke coding biasa.

@@ -632,6 +632,167 @@ export function scanNaming(files: CodeFile[]): Finding[] {
   return findings
 }
 
+// --- variants: bandingkan dua proyek (mis. varian OSS vs premium) ---------------
+
+const VARIANT_SKIP_DIRS = new Set([...SKIP_DIRS, ".reviewer", "release"])
+
+export interface VariantSide {
+  files: string[]
+  functions: { name: string; files: string[] }[]
+  goRequires: { path: string; version: string }[]
+}
+
+export interface VariantComparison {
+  a: VariantSide
+  b: VariantSide
+  onlyInA: { files: string[]; functions: { name: string; files: string[] }[]; goRequires: { path: string; version: string }[] }
+  onlyInB: { files: string[]; functions: { name: string; files: string[] }[]; goRequires: { path: string; version: string }[] }
+  sharedFiles: number
+  sharedFunctions: number
+  truncated: boolean
+}
+
+function walkVariantFiles(dirAbs: string, cap = 5000): { files: string[]; truncated: boolean } {
+  const files: string[] = []
+  let truncated = false
+  const walk = (dir: string): void => {
+    if (truncated) return
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const e of entries) {
+      if (truncated) return
+      const abs = path.join(dir, e.name)
+      if (e.isDirectory()) {
+        if (!VARIANT_SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(abs)
+      } else if (e.isFile()) {
+        if (files.length >= cap) {
+          truncated = true
+          return
+        }
+        files.push(toPosix(path.relative(dirAbs, abs)))
+      }
+    }
+  }
+  walk(dirAbs)
+  files.sort()
+  return { files, truncated }
+}
+
+export function inventoryFunctions(codeFiles: CodeFile[]): Map<string, string[]> {
+  const byName = new Map<string, Set<string>>()
+  for (const f of codeFiles) {
+    for (const n of extractFunctionNames(f.rel, f.content)) {
+      if (!byName.has(n.name)) byName.set(n.name, new Set())
+      byName.get(n.name)!.add(f.rel)
+    }
+  }
+  return new Map([...byName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => [k, [...v].sort()]))
+}
+
+function parseGoRequires(text: string): { path: string; version: string }[] {
+  const requires: { path: string; version: string }[] = []
+  let inBlock = false
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\/\/.*$/, "").trim()
+    if (/^require\s*\($/.test(line)) {
+      inBlock = true
+      continue
+    }
+    if (inBlock && line === ")") {
+      inBlock = false
+      continue
+    }
+    const m = inBlock ? line.match(/^(\S+)\s+(v\S+)$/) : line.match(/^require\s+(\S+)\s+(v\S+)$/)
+    if (m) requires.push({ path: m[1], version: m[2] })
+  }
+  return requires
+}
+
+function inventorySide(dirAbs: string): { side: VariantSide; truncated: boolean } {
+  const { files, truncated } = walkVariantFiles(dirAbs)
+  const codeFiles: CodeFile[] = []
+  for (const rel of files) {
+    if (!CODE_EXTS.has(path.extname(rel).toLowerCase())) continue
+    try {
+      const abs = path.join(dirAbs, rel)
+      if (fs.statSync(abs).size > 1_000_000) continue
+      codeFiles.push({ rel, content: fs.readFileSync(abs, "utf8") })
+    } catch {}
+  }
+  let goRequires: { path: string; version: string }[] = []
+  try {
+    goRequires = parseGoRequires(fs.readFileSync(path.join(dirAbs, "go.mod"), "utf8"))
+  } catch {}
+  return {
+    side: {
+      files,
+      functions: [...inventoryFunctions(codeFiles).entries()].map(([name, files]) => ({ name, files })),
+      goRequires,
+    },
+    truncated,
+  }
+}
+
+function matchesAllow(value: string, allows: string[]): boolean {
+  return allows.some((a) => (a.endsWith("*") ? value.startsWith(a.slice(0, -1)) : value === a))
+}
+
+export function compareVariants(
+  aAbs: string,
+  bAbs: string,
+  allowAOnly: string[] = [],
+  allowBOnly: string[] = [],
+): VariantComparison {
+  const aInv = inventorySide(aAbs)
+  const bInv = inventorySide(bAbs)
+  const aFiles = new Set(aInv.side.files)
+  const bFiles = new Set(bInv.side.files)
+  const aFns = new Map(aInv.side.functions.map((f) => [f.name, f.files]))
+  const bFns = new Map(bInv.side.functions.map((f) => [f.name, f.files]))
+  const aReq = new Map(aInv.side.goRequires.map((r) => [r.path, r.version]))
+  const bReq = new Map(bInv.side.goRequires.map((r) => [r.path, r.version]))
+
+  const onlyFiles = (mine: Set<string>, theirs: Set<string>, allows: string[]) =>
+    [...mine].filter((f) => !theirs.has(f) && !matchesAllow(f, allows)).sort()
+  const onlyFns = (mine: Map<string, string[]>, theirs: Map<string, string[]>, allows: string[]) =>
+    [...mine.entries()]
+      .filter(([name]) => !theirs.has(name) && !matchesAllow(name, allows))
+      .map(([name, files]) => ({ name, files }))
+      .sort((x, y) => x.name.localeCompare(y.name))
+  const onlyDeps = (
+    mine: Map<string, string>,
+    theirs: Map<string, string>,
+    allows: string[],
+  ): { path: string; version: string }[] =>
+    [...mine.entries()]
+      .filter(([p]) => !theirs.has(p) && !matchesAllow(p, allows))
+      .map(([path, version]) => ({ path, version }))
+      .sort((x, y) => x.path.localeCompare(y.path))
+
+  return {
+    a: aInv.side,
+    b: bInv.side,
+    onlyInA: {
+      files: onlyFiles(aFiles, bFiles, allowAOnly),
+      functions: onlyFns(aFns, bFns, allowAOnly),
+      goRequires: onlyDeps(aReq, bReq, allowAOnly),
+    },
+    onlyInB: {
+      files: onlyFiles(bFiles, aFiles, allowBOnly),
+      functions: onlyFns(bFns, aFns, allowBOnly),
+      goRequires: onlyDeps(bReq, aReq, allowBOnly),
+    },
+    sharedFiles: [...aFiles].filter((f) => bFiles.has(f)).length,
+    sharedFunctions: [...aFns.keys()].filter((n) => bFns.has(n)).length,
+    truncated: aInv.truncated || bInv.truncated,
+  }
+}
+
 function detectManager(root: string): string {
   const has = (n: string) => fs.existsSync(path.join(root, n))
   return has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lock") || has("bun.lockb") ? "bun" : "npm"

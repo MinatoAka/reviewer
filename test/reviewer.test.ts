@@ -85,7 +85,7 @@ function gitFixture(): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("enam tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("delapan tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -94,10 +94,12 @@ describe("wiring + auto on/off (context hook)", () => {
       [
         "reviewer_code",
         "reviewer_performance",
+        "reviewer_record",
         "reviewer_report",
         "reviewer_scope",
         "reviewer_security",
         "reviewer_style",
+        "reviewer_variants",
       ],
     )
     assert.ok(commands.has("review-on"))
@@ -324,6 +326,59 @@ describe("scanner code/security/performance/style", () => {
     const content = ["def ambil_data():", "def simpan_data():", "def hapus_data():", "def baca_file():", "def tulisFile():", ""].join("\n")
     const findings = scanNaming([cf("app.py", content)])
     assert.ok(findings.some((f) => f.type === "naming_inconsistent" && f.message.includes("tulisFile")), JSON.stringify(findings))
+  })
+})
+
+describe("record temuan manual + variants", () => {
+  test("record menyimpan temuan semantik, mendedupe, dan ikut ke gate report", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const finding = { file: "main.go", line: 42, severity: "high", type: "logic_bug", message: "guard saldo terbalik: lolos saat saldo negatif" }
+    const first = await call("reviewer_record", { findings: [finding] })
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.equal(first.added, 1)
+    const dup = await call("reviewer_record", { findings: [finding] })
+    assert.equal(dup.added, 0)
+    const bad = await call("reviewer_record", { findings: [{ file: "/abs/path.go", line: 1, severity: "high", type: "x", message: "pesan cukup" }] })
+    assert.equal(bad.ok, false)
+
+    const report = await call("reviewer_report", {})
+    assert.equal(report.ok, true)
+    assert.equal(report.gate, "fail")
+    assert.ok(report.findings.some((f: any) => f.type === "logic_bug" && f.file === "main.go"))
+  })
+
+  test("variants membandingkan dua proyek dan allowlist menyembunyikan sisi premium", async () => {
+    const root = tempRoot()
+    const mk = (name: string, files: Record<string, string>) => {
+      const dir = path.join(root, name)
+      fs.mkdirSync(dir, { recursive: true })
+      for (const [rel, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
+        fs.writeFileSync(path.join(dir, rel), content)
+      }
+      return dir
+    }
+    mk("oss", {
+      "go.mod": "module example.com/oss\n\ngo 1.22\n\nrequire example.com/liba v1.0.0\n",
+      "main.go": "package main\nfunc Shared() {}\nfunc OssOnly() {}\n",
+    })
+    mk("premium", {
+      "go.mod": "module example.com/prem\n\ngo 1.22\n\nrequire example.com/libb v2.0.0\n",
+      "main.go": "package main\nfunc Shared() {}\nfunc PremiumOnly() {}\n",
+      "premium/extra.go": "package premium\nfunc PremiumExtra() {}\n",
+    })
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_variants", { a: "oss", b: "premium" })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.deepEqual(out.only_in_a.functions.map((f: any) => f.name), ["OssOnly"])
+    assert.deepEqual(out.only_in_b.functions.map((f: any) => f.name).sort(), ["PremiumExtra", "PremiumOnly"])
+    assert.ok(out.only_in_b.files.includes("premium/extra.go"))
+    assert.equal(out.shared_functions, 1)
+
+    const allowed = await call("reviewer_variants", { a: "oss", b: "premium", allowBOnly: ["premium/*", "PremiumOnly", "PremiumExtra"] })
+    assert.deepEqual(allowed.only_in_b.files, [])
+    assert.deepEqual(allowed.only_in_b.functions, [])
   })
 })
 
