@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import {
   collectCodeFiles,
+  detectRepoRoot,
   extractAgentsRules,
   reviewerScope,
   runFormatters,
@@ -94,20 +95,29 @@ const findingSchema = {
 function buildTools(state: State) {
   const { root } = state
 
-  async function collectFor(input: any, ctx: any): Promise<{ files: CodeFile[]; error?: string }> {
+  async function collectFor(
+    input: any,
+    ctx: any,
+  ): Promise<{ files: CodeFile[]; error?: string; rootAbs: string }> {
     let relPaths: string[]
+    let effectiveRoot = root
     if (Array.isArray(input?.files) && input.files.length) {
       relPaths = input.files.filter((f: unknown) => typeof f === "string")
     } else if (typeof input?.dir === "string" && input.dir.trim()) {
       const scoped = await reviewerScope(root, { path: input.dir }, ctx?.signal)
-      if (!scoped.ok) return { files: [], error: scoped.error }
+      if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: effectiveRoot }
       relPaths = scoped.files.map((f) => f.path)
     } else {
-      const scoped = await reviewerScope(root, {}, ctx?.signal)
-      if (!scoped.ok) return { files: [], error: scoped.error }
+      const scoped = await reviewerScope(
+        root,
+        { repo: typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined },
+        ctx?.signal,
+      )
+      if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: effectiveRoot }
+      effectiveRoot = scoped.repoRootAbs
       relPaths = scoped.files.map((f) => f.path)
     }
-    return { files: collectCodeFiles(root, relPaths).files }
+    return { files: collectCodeFiles(effectiveRoot, relPaths).files, rootAbs: effectiveRoot }
   }
 
   function scanner(category: string, scan: (files: CodeFile[]) => Finding[]) {
@@ -116,7 +126,7 @@ function buildTools(state: State) {
       if (collected.error) return jsonResult({ ok: false, findings: [], total: 0, error: collected.error })
       const findings = scan(collected.files)
       try {
-        saveCategory(root, category, findings)
+        saveCategory(collected.rootAbs, category, findings)
       } catch {}
       const output: Record<string, unknown> = {
         ok: true,
@@ -136,6 +146,7 @@ function buildTools(state: State) {
         base: typeof input?.base === "string" && input.base.trim() ? input.base.trim() : undefined,
         staged: input?.staged === true,
         path: typeof input?.path === "string" && input.path.trim() ? input.path : undefined,
+        repo: typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined,
       },
       ctx?.signal,
     )
@@ -143,6 +154,7 @@ function buildTools(state: State) {
     return jsonResult({
       ok: true,
       mode: r.mode,
+      repo: r.repo,
       files: r.files,
       commits: r.commits,
       areas: r.areas,
@@ -161,16 +173,16 @@ function buildTools(state: State) {
       return jsonResult({ ok: false, findings: [], total: 0, rules: [], formatters_run: [], error: collected.error })
     }
     const naming = scanNaming(collected.files)
-    const { findings: formatted, formattersRun } = await runFormatters(root, ctx?.signal)
+    const { findings: formatted, formattersRun } = await runFormatters(collected.rootAbs, ctx?.signal)
     const findings = [...naming, ...formatted]
     try {
-      saveCategory(root, "style", findings)
+      saveCategory(collected.rootAbs, "style", findings)
     } catch {}
     const output: Record<string, unknown> = {
       ok: true,
       findings: findings.slice(0, 50),
       total: findings.length,
-      rules: extractAgentsRules(root),
+      rules: extractAgentsRules(collected.rootAbs),
       formatters_run: formattersRun,
       files_scanned: collected.files.length,
     }
@@ -180,8 +192,29 @@ function buildTools(state: State) {
 
   const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
 
-  const report = async () => {
-    const byCategory = loadFindings(root)
+  const report = async (input: any, ctx: any) => {
+    const detected = await detectRepoRoot(
+      root,
+      typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined,
+      ctx?.signal,
+    )
+    let findingsRoot = root
+    if ("error" in detected) {
+      const explicitRepo = typeof input?.repo === "string" && input.repo.trim()
+      if (explicitRepo || detected.error.includes("beberapa repository")) {
+        return jsonResult({
+          ok: false,
+          gate: "fail",
+          counts: { high: 0, medium: 0, low: 0, total: 0 },
+          findings: [],
+          error: detected.error,
+        })
+      }
+      // bukan repo git: temuan dari pemindaian file eksplisit tersimpan di root sesi
+    } else {
+      findingsRoot = detected.abs
+    }
+    const byCategory = loadFindings(findingsRoot)
     const all = Object.values(byCategory).flat()
     if (!Object.keys(byCategory).length) {
       return jsonResult({
@@ -331,6 +364,7 @@ export default Plugin.define({
             base: { type: "string", description: "Base ref to diff against HEAD (e.g. main)" },
             staged: { type: "boolean", description: "Only staged changes" },
             path: { type: "string", description: "A specific file/directory to review instead of git scope" },
+            repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" },
           },
           additionalProperties: false,
         },
@@ -339,6 +373,7 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             mode: { type: "string" },
+            repo: { type: "string" },
             files: { type: "array", items: { type: "object", additionalProperties: true } },
             commits: { type: "array", items: { type: "string" } },
             areas: { type: "array", items: { type: "string" } },
@@ -357,6 +392,7 @@ export default Plugin.define({
         properties: {
           files: { type: "array", items: { type: "string" }, description: "Explicit files to scan (overrides scope)" },
           dir: { type: "string", description: "Directory to scan (default: files changed in the working tree)" },
+          repo: { type: "string", description: "Sub-directory holding the git repo for diff scope (auto-detected when unambiguous)" },
         },
         additionalProperties: false,
       }
@@ -427,7 +463,11 @@ export default Plugin.define({
         name: "report",
         description:
           "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists). Release readiness (git/version/tag) is deployer_check_release.",
-        input: { type: "object", properties: {}, additionalProperties: false },
+        input: {
+          type: "object",
+          properties: { repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" } },
+          additionalProperties: false,
+        },
         output: {
           type: "object",
           properties: {

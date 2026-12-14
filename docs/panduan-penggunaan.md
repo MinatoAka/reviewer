@@ -35,14 +35,20 @@ kategori tersimpan ke `.reviewer/findings.json` dan digabung
 `reviewer_report`. Balasan tool dibatasi 50 temuan (dengan `total`
 dan `truncated` bila lebih).
 
-### `reviewer_scope` `{base?, staged?, path?}`
+### `reviewer_scope` `{base?, staged?, path?, repo?}`
 
 Menentukan cakupan review:
 
 - default: working tree vs HEAD (`git status -uall` + diff stat),
 - `staged: true`: hanya perubahan ter-index,
 - `base: <ref>`: `base...HEAD` beserta commit log-nya,
-- `path`: satu file/direktori eksplisit (tanpa git).
+- `path`: satu file/direktori eksplisit (tanpa git),
+- `repo`: subdirektori berisi repo git yang dimaksud. Bila cwd sesi
+  bukan repo (mis. folder induk berisi banyak proyek), repo
+  **dideteksi otomatis**: bila tepat satu repo ditemukan di bawah
+  cwd (kedalaman 2) ia dipakai dan dilaporkan di field `repo`;
+  bila banyak, balasannya error berisi daftar kandidatnya untuk
+  dipilih lewat `repo`/`path`.
 
 Output: daftar file (maks. 500, `truncated` bila lebih), commit
 (maks. 50), statistik insertions/deletions, dan `areas` — klasifikasi
@@ -114,6 +120,9 @@ Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:
    Go, Rust), dikelompokkan gayanya (snake/camel/Pascal), dan yang
    menyimpang dari gaya dominan ≥70% pada bahasanya ditandai
    `naming_inconsistent`. Nama ber-tanda `-` selalu ditandai.
+   Khusus Go, PascalCase (exported) dan camelCase (unexported)
+   sama-sama idiomatis sehingga tidak saling bertentangan — yang
+   ditandai hanya snake_case.
 
 ### `reviewer_report` `{}`
 

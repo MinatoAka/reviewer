@@ -141,6 +141,10 @@ export type ScopeResult =
   | {
       ok: true
       mode: string
+      /** Direktori repo relatif terhadap root sesi ("." bila sama) */
+      repo: string
+      /** Path absolut root repo efektif (untuk pengumpulan file internal) */
+      repoRootAbs: string
       files: ScopeFile[]
       commits: string[]
       areas: string[]
@@ -148,6 +152,58 @@ export type ScopeResult =
       truncated: boolean
     }
   | { ok: false; error: string }
+
+/**
+ * Tentukan root repo git: dari input repo eksplisit, dari repo yang
+ * membungkus root sesi, atau dengan memindai subdirektori (kedalaman
+ * 2) bila root sesi hanya folder induk berisi repo — kasus umum
+ * workspace multi-proyek. Banyak kandidat = error berisi daftarnya.
+ */
+export async function detectRepoRoot(
+  root: string,
+  inputRepo?: string,
+  signal?: AbortSignal,
+): Promise<{ abs: string; rel: string } | { error: string }> {
+  const rootAbs = path.resolve(root)
+  if (inputRepo) {
+    const resolved = resolveInside(root, inputRepo)
+    if (!resolved) return { error: `repo di luar proyek atau tidak valid: ${inputRepo}` }
+    const check = await git(resolved.abs, ["rev-parse", "--show-toplevel"], signal)
+    if (check.code !== 0) return { error: `bukan git repository: ${inputRepo}` }
+    return { abs: resolved.abs, rel: resolved.rel }
+  }
+  const top = await git(rootAbs, ["rev-parse", "--show-toplevel"], signal)
+  if (top.code === 0 && top.output.trim()) {
+    const abs = path.resolve(top.output.trim())
+    const rel = toPosix(path.relative(rootAbs, abs))
+    return { abs, rel: rel || "." }
+  }
+  const candidates: string[] = []
+  const scanDir = (dir: string, depth: number) => {
+    if (depth > 2 || candidates.length > 20) return
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue
+      const abs = path.join(dir, e.name)
+      if (fs.existsSync(path.join(abs, ".git"))) candidates.push(abs)
+      else scanDir(abs, depth + 1)
+    }
+  }
+  scanDir(rootAbs, 1)
+  if (candidates.length === 1) {
+    return { abs: candidates[0], rel: toPosix(path.relative(rootAbs, candidates[0])) }
+  }
+  if (candidates.length > 1) {
+    const names = candidates.map((c) => toPosix(path.relative(rootAbs, c))).sort()
+    return { error: `ditemukan beberapa repository di bawah root sesi: ${names.join(", ")} — tentukan lewat input repo atau path` }
+  }
+  return { error: "bukan git repository — scope diff butuh git (atau gunakan input path)" }
+}
 
 export function classifyAreas(relPath: string): string[] {
   const p = relPath.toLowerCase()
@@ -168,7 +224,7 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".n
 
 export async function reviewerScope(
   root: string,
-  input: { base?: string; staged?: boolean; path?: string },
+  input: { base?: string; staged?: boolean; path?: string; repo?: string },
   signal?: AbortSignal,
 ): Promise<ScopeResult> {
   // mode path: satu file/direktori eksplisit, tanpa git
@@ -211,6 +267,8 @@ export async function reviewerScope(
     return {
       ok: true,
       mode: "path",
+      repo: ".",
+      repoRootAbs: path.resolve(root),
       files: files.sort((a, b) => a.path.localeCompare(b.path)),
       commits: [],
       areas: [...new Set(files.flatMap((f) => f.areas))].sort(),
@@ -219,30 +277,30 @@ export async function reviewerScope(
     }
   }
 
-  const repo = await git(root, ["rev-parse", "--is-inside-work-tree"], signal)
-  if (repo.code !== 0 || repo.output.trim() !== "true") {
-    return { ok: false, error: "bukan git repository — scope diff butuh git (atau gunakan input path)" }
-  }
+  const detected = await detectRepoRoot(root, input.repo, signal)
+  if ("error" in detected) return { ok: false, error: detected.error }
+  const repoAbs = detected.abs
+  const repoRel = detected.rel
 
   const mode = input.staged ? "staged" : input.base ? "base" : "worktree"
   const fileMap = new Map<string, string | undefined>()
   let commits: string[] = []
 
   if (input.staged) {
-    const r = await git(root, ["diff", "--cached", "--name-only"], signal)
+    const r = await git(repoAbs, ["diff", "--cached", "--name-only"], signal)
     for (const p of r.output.split("\n").map((s) => s.trim()).filter(Boolean)) fileMap.set(p, "staged")
-    commits = (await git(root, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
+    commits = (await git(repoAbs, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
   } else if (input.base) {
-    const verify = await git(root, ["rev-parse", "--verify", `${input.base}^{commit}`], signal)
+    const verify = await git(repoAbs, ["rev-parse", "--verify", `${input.base}^{commit}`], signal)
     if (verify.code !== 0) return { ok: false, error: `ref base tidak ditemukan: ${input.base}` }
-    const r = await git(root, ["diff", "--name-only", `${input.base}...HEAD`], signal)
+    const r = await git(repoAbs, ["diff", "--name-only", `${input.base}...HEAD`], signal)
     for (const p of r.output.split("\n").map((s) => s.trim()).filter(Boolean)) fileMap.set(p, "committed")
-    commits = (await git(root, ["log", "--oneline", "-50", `${input.base}..HEAD`], signal)).output
+    commits = (await git(repoAbs, ["log", "--oneline", "-50", `${input.base}..HEAD`], signal)).output
       .split("\n")
       .map((s) => s.trim())
       .filter(Boolean)
   } else {
-    const status = await git(root, ["status", "--porcelain=v1", "-uall"], signal)
+    const status = await git(repoAbs, ["status", "--porcelain=v1", "-uall"], signal)
     for (const rawLine of status.output.split("\n")) {
       if (!rawLine.trim()) continue
       const code = rawLine.slice(0, 2).trim()
@@ -251,7 +309,7 @@ export async function reviewerScope(
       p = p.replace(/^"|"$/g, "")
       if (p) fileMap.set(p, code || undefined)
     }
-    commits = (await git(root, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
+    commits = (await git(repoAbs, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
   }
 
   const shortstatArgs = input.staged
@@ -268,6 +326,8 @@ export async function reviewerScope(
   return {
     ok: true,
     mode,
+    repo: repoRel,
+    repoRootAbs: repoAbs,
     files: allFiles.slice(0, 500),
     commits: commits.slice(0, 50),
     areas: [...new Set(allFiles.flatMap((f) => f.areas))].sort(),
@@ -531,6 +591,22 @@ export function scanNaming(files: CodeFile[]): Finding[] {
     }
   }
   for (const [lang, names] of byLang) {
+    if (lang === "go") {
+      // Idiom Go: PascalCase untuk exported, camelCase untuk unexported —
+      // keduanya sah berdampingan. Hanya snake_case yang menyimpang.
+      for (const n of names) {
+        if (classifyName(n.name) === "snake") {
+          findings.push({
+            file: n.file,
+            line: n.line,
+            severity: "low",
+            type: "naming_inconsistent",
+            message: `nama ${n.name} bergaya snake_case — idiom Go memakai camelCase (unexported) atau PascalCase (exported)`,
+          })
+        }
+      }
+      continue
+    }
     const counts = new Map<string, number>()
     for (const n of names) {
       const c = classifyName(n.name)

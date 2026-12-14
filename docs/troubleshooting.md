@@ -25,9 +25,12 @@ tanpa menyentuh config apa pun.
 
 ## reviewer_scope: "bukan git repository"
 
-Mode default dan `base`/`staged` butuh git. Pakai `path` untuk
-meninjau file/direktori tertentu tanpa git, atau buka OpenCode dari
-root repository-nya.
+Mode default dan `base`/`staged` butuh git. Bila cwd sesi adalah
+folder induk yang berisi repo, root repo sekarang **dideteksi
+otomatis** (kedalaman ≤2, dilaporkan di field `repo`). Bila isinya
+banyak repo, balasannya error berisi daftar kandidat — pilih lewat
+input `repo` (nama subdirektorinya) atau `path`. `path` tetap bisa
+dipakai untuk meninjau file/direktori tertentu tanpa git.
 
 ## Scanner melewatkan file / temuan terasa kurang
 

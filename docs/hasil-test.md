@@ -17,9 +17,9 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 15
+ℹ tests 19
 ℹ suites 4
-ℹ pass 15
+ℹ pass 19
 ℹ fail 0
 ```
 
@@ -37,6 +37,12 @@ Typecheck (`tsc --noEmit`): bersih, tanpa error.
 Semua test offline (repo git temp, direktori temp, mock `ctx` plugin
 V2 termasuk hook context dan command transform) — tanpa jaringan,
 API key, browser, atau model.
+
+Tambahan v0.2.0: autodetect repo root teruji pada fixture induk berisi
+satu subrepo (terdeteksi sebagai `ChronosPrem`) dan pada induk berisi
+dua repo (error berisi kedua kandidat); naming Go teruji bahwa
+PascalCase/camelCase lolos sedangkan snake_case tertandai; dan
+performance mengenali `db.Query` di dalam loop Go sebagai risiko N+1.
 
 ### Bug yang ketahuan saat pengembangan
 

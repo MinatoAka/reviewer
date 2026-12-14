@@ -205,6 +205,39 @@ describe("scope + klasifikasi risiko", () => {
     assert.ok(out.areas.includes("auth"))
   })
 
+  test("autodetect repo: cwd folder induk dengan satu subrepo langsung ketemu", async () => {
+    const parent = tempRoot()
+    const repo = path.join(parent, "ChronosPrem")
+    fs.mkdirSync(repo)
+    const run = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" })
+    run("init", "-b", "main")
+    run("config", "user.email", "test@example.com")
+    run("config", "user.name", "Test")
+    fs.writeFileSync(path.join(repo, "main.go"), "package main\n")
+    run("add", "-A")
+    run("commit", "-m", "awal")
+    fs.writeFileSync(path.join(repo, "main.go"), "package main\n// berubah\n")
+    const { call } = await loadPlugin(parent)
+    const out = await call("reviewer_scope", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.repo, "ChronosPrem")
+    assert.deepEqual(out.files.map((f: any) => f.path), ["main.go"])
+  })
+
+  test("autodetect repo: banyak kandidat dilaporkan sebagai error yang jelas", async () => {
+    const parent = tempRoot()
+    for (const name of ["repo-a", "repo-b"]) {
+      const dir = path.join(parent, name)
+      fs.mkdirSync(dir)
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "pipe" })
+    }
+    const { call } = await loadPlugin(parent)
+    const out = await call("reviewer_scope", {})
+    assert.equal(out.ok, false)
+    assert.match(out.error, /repo-a/)
+    assert.match(out.error, /repo-b/)
+  })
+
   test("reviewer_scope mode path pada satu file", async () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "a.py"), "x = 1\n")
@@ -256,6 +289,35 @@ describe("scanner code/security/performance/style", () => {
     assert.ok(types.includes("n_plus_one_risk"), JSON.stringify(findings))
     assert.ok(types.includes("select_star"))
     assert.ok(types.includes("blocking_sync_call"))
+  })
+
+  test("scanNaming idiom Go: Pascal exported + camel unexported sah, snake ditandai", () => {
+    const content = [
+      "package x",
+      "func AmbilData() {}",
+      "func simpanData() {}",
+      "func BacaFile() {}",
+      "func tulis_file() {}",
+      "",
+    ].join("\n")
+    const findings = scanNaming([cf("x.go", content)])
+    const naming = findings.filter((f) => f.type === "naming_inconsistent")
+    assert.equal(naming.length, 1, JSON.stringify(findings))
+    assert.match(naming[0].message, /tulis_file/)
+  })
+
+  test("scanPerformance mengenali db.Query di loop Go", () => {
+    const content = [
+      "package x",
+      "func f(db *sql.DB, ids []int) {",
+      " for _, id := range ids {",
+      '   rows, _ := db.Query("SELECT * FROM t WHERE id=?", id)',
+      "   _ = rows",
+      " }",
+      "}",
+    ].join("\n")
+    const findings = scanPerformance([cf("x.go", content)])
+    assert.ok(findings.some((f) => f.type === "n_plus_one_risk"), JSON.stringify(findings))
   })
 
   test("scanNaming menandai gaya nama minoritas pada Python", () => {

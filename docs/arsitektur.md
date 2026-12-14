@@ -77,6 +77,16 @@ Semua scanner mengembalikan Finding terstruktur
 kategori ke `.reviewer/findings.json` dan `reviewer_report`
 menggabungkannya dengan gerbang: `fail` bila ada severity `high`.
 
+Scope git sekarang mengautodetect root repo
+(`detectRepoRoot`): repo yang membungkus cwd sesi dipakai apa adanya;
+bila cwd hanya folder induk, subdirektori berkedalaman ≤2 yang berisi
+`.git` dipindai — tepat satu kandidat dipakai otomatis (dilaporkan di
+field `repo`, dan pengumpulan file + formatter berjalan di root repo
+itu), banyak kandidat menghasilkan error berisi daftarnya. Pemindaian
+naming khusus Go memperlakukan PascalCase exported dan camelCase
+unexported sebagai sama-sama idiomatis; yang ditandai hanya
+snake_case.
+
 ## Keputusan desain
 
 - **Terpisah dari builder, default tersembunyi.** Builder sudah
