@@ -139,6 +139,26 @@ dulu. Hasil report inilah yang layak dibaca sebelum
    severity high sebelum lanjut ke deployer.
 6. `/review-off` bila sesi lanjut ke coding biasa.
 
+## Batas dengan plugin lain (anti-redundan)
+
+Empat plugin ini sengaja dipisah per domain; pasangan yang namanya
+mirip memang berbeda fungsi:
+
+| Pasangan mirip | Bedanya |
+|---|---|
+| `reviewer_performance` vs `builder_audit_performance` | Reviewer: hotspot **code** (N+1, blocking call, nested loop). Builder: ukuran **bundle** output build + waktu load preview. |
+| `reviewer_security` vs `builder_audit_secrets` | Reviewer: pola injeksi/kripto/TLS/CSRF-shape di code biasa. Builder: secret ter-hardcode (issue tanpa nilai). |
+| `reviewer_security` vs `builder_audit_web_security` | Reviewer: keamanan code umum per file berubah. Builder: pola web spesifik (eval/innerHTML/http/CSP) statis + preview lokal. |
+| `reviewer_code` vs `builder_get_errors` | Reviewer: bau statis pada **perubahan code**. Builder: error build/runtime/syntax **yang sedang terjadi** dari log & probe. |
+| `reviewer_scope` vs `builder_list_files` | Reviewer: scope diff + area risiko. Builder: daftar isi direktori biasa. |
+| `reviewer_report` vs `deployer_check_release` | Reviewer: gerbang dari **temuan review**. Deployer: kesiapan **repo** (git bersih, versi, tag, remote). |
+| `deployer_smoke` vs audit DOM builder | Deployer: URL **yang sudah ter-deploy**. Builder: preview lokal (layout/kontras/aksesibilitas/CSP pada route). |
+| `writer_fact_check` vs `reviewer_code` | Writer: klaim **prosa** vs bank sumber. Reviewer: kualitas **code** pada diff. |
+
+OTF bukan tool melainkan hook kompresi output shell — ia melengkapi
+semua plugin di atas dengan memampatkan log `shell` mentah sebelum
+masuk konteks, dan tidak menggantikan satu pun fungsi di tabel ini.
+
 ## Konfigurasi
 
 ```jsonc

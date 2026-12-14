@@ -324,7 +324,7 @@ export default Plugin.define({
       editor.add({
         name: "scope",
         description:
-          "Determine the review scope: changed files (worktree/staged/base ref/a path), commits, diff stats, and risk areas (auth/payment/database/concurrency/network/ui/config).",
+          "Determine the review scope: changed files (worktree/staged/base ref/a path), commits, diff stats, and risk areas (auth/payment/database/concurrency/network/ui/config). For a plain directory listing without review scope use builder_list_files.",
         input: {
           type: "object",
           properties: {
@@ -376,7 +376,7 @@ export default Plugin.define({
       editor.add({
         name: "code",
         description:
-          "Scan code for review smells: empty catches, swallowed promises, debug leftovers, unsafe type casts, TODO markers, and lint suppressions. Findings are saved for reviewer_report.",
+          "Scan code for review smells: empty catches, swallowed promises, debug leftovers, unsafe type casts, TODO markers, and lint suppressions. Static smells in changed code — for live build/runtime errors use builder_get_errors. Findings are saved for reviewer_report.",
         input: scanInput,
         output: scanOutput,
         options: { namespace: "reviewer", codemode: true },
@@ -394,7 +394,7 @@ export default Plugin.define({
       editor.add({
         name: "performance",
         description:
-          "Scan code hotspots: likely N+1 queries/fetches inside loops, SELECT *, queries without LIMIT, blocking sync calls, nested loops, and allocations inside loops.",
+          "Scan code hotspots: likely N+1 queries/fetches inside loops, SELECT *, queries without LIMIT, blocking sync calls, nested loops, and allocations inside loops. For bundle size/load time use builder_audit_performance.",
         input: scanInput,
         output: scanOutput,
         options: { namespace: "reviewer", codemode: true },
@@ -426,7 +426,7 @@ export default Plugin.define({
       editor.add({
         name: "report",
         description:
-          "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists).",
+          "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists). Release readiness (git/version/tag) is deployer_check_release.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
