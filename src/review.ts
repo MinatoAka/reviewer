@@ -153,32 +153,85 @@ export type ScopeResult =
     }
   | { ok: false; error: string }
 
+function realpathOrResolve(p: string): string {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return path.resolve(p)
+  }
+}
+
+/**
+ * Relatif terhadap root sesi, tapi kedua sisi di-realpath dulu biar
+ * symlink/bind-mount nggak menghasilkan "../../../../data/..." sampah.
+ * Bila hasil realpath menunjuk keluar root (mis. subrepo hanya bisa
+ * dicapai lewat symlink di dalam root), nama logis symlink-nya yang
+ * dipakai — tetap bersih dan masih menunjuk folder yang sama.
+ */
+function relFromRoot(rootAbs: string, abs: string, logicalAbs?: string): string {
+  const rel = toPosix(path.relative(realpathOrResolve(rootAbs), realpathOrResolve(abs)))
+  if (rel && rel !== ".." && !rel.startsWith("../")) return rel
+  if (logicalAbs) {
+    const logical = toPosix(path.relative(path.resolve(rootAbs), path.resolve(logicalAbs)))
+    if (logical && logical !== ".." && !logical.startsWith("../") && !path.isAbsolute(logical)) return logical
+  }
+  return rel || "."
+}
+
+export type DetectRepoErrorKind = "outside_or_invalid" | "not_git" | "no_repo" | "multi_repo"
+
+export interface DetectRepoError {
+  error: string
+  /** Kode terstruktur — pemanggil JANGAN mencocokkan teks error manusia. */
+  errorKind: DetectRepoErrorKind
+  /** Alias kode yang sama, buat pemanggil yang lebih suka nama `code`. */
+  code: DetectRepoErrorKind
+  multiRepo?: boolean
+  candidates?: string[]
+}
+
+export type DetectRepoResult = { abs: string; rel: string } | DetectRepoError
+
+function detectError(error: string, errorKind: DetectRepoErrorKind, extra?: Partial<DetectRepoError>): DetectRepoError {
+  return { error, errorKind, code: errorKind, ...extra }
+}
+
 /**
  * Tentukan root repo git: dari input repo eksplisit, dari repo yang
  * membungkus root sesi, atau dengan memindai subdirektori (kedalaman
  * 2) bila root sesi hanya folder induk berisi repo — kasus umum
  * workspace multi-proyek. Banyak kandidat = error berisi daftarnya.
+ *
+ * Hasil selalu dinormalisasi ke toplevel git asli (bukan subdir input
+ * `repo`): file hasil diff memang relatif terhadap toplevel, jadi
+ * subdir yang tidak dinormalisasi bikin pengumpulan file meleset dan
+ * diam-diam memindai 0 file.
  */
 export async function detectRepoRoot(
   root: string,
   inputRepo?: string,
   signal?: AbortSignal,
-): Promise<{ abs: string; rel: string } | { error: string }> {
+): Promise<DetectRepoResult> {
   const rootAbs = path.resolve(root)
   if (inputRepo) {
     const resolved = resolveInside(root, inputRepo)
-    if (!resolved) return { error: `repo di luar proyek atau tidak valid: ${inputRepo}` }
+    if (!resolved) return detectError(`repo di luar proyek atau tidak valid: ${inputRepo}`, "outside_or_invalid")
     const check = await git(resolved.abs, ["rev-parse", "--show-toplevel"], signal)
-    if (check.code !== 0) return { error: `bukan git repository: ${inputRepo}` }
-    return { abs: resolved.abs, rel: resolved.rel }
+    if (check.code !== 0 || !check.output.trim()) return detectError(`bukan git repository: ${inputRepo}`, "not_git")
+    const logical = path.resolve(check.output.trim())
+    const abs = realpathOrResolve(logical)
+    return { abs, rel: relFromRoot(rootAbs, abs, logical) }
   }
   const top = await git(rootAbs, ["rev-parse", "--show-toplevel"], signal)
   if (top.code === 0 && top.output.trim()) {
-    const abs = path.resolve(top.output.trim())
-    const rel = toPosix(path.relative(rootAbs, abs))
-    return { abs, rel: rel || "." }
+    const logical = path.resolve(top.output.trim())
+    const abs = realpathOrResolve(logical)
+    return { abs, rel: relFromRoot(rootAbs, abs, logical) }
   }
   const candidates: string[] = []
+  // Symlink direktori diikuti (statSync), realpath yang sudah
+  // dikunjungi dijaga biar symlink melingkar nggak looping.
+  const visitedDirs = new Set<string>([realpathOrResolve(rootAbs)])
   const scanDir = (dir: string, depth: number) => {
     if (depth > 2 || candidates.length > 20) return
     let entries: fs.Dirent[]
@@ -188,22 +241,74 @@ export async function detectRepoRoot(
       return
     }
     for (const e of entries) {
-      if (!e.isDirectory() || SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue
+      if (SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue
       const abs = path.join(dir, e.name)
+      let st: fs.Stats
+      try {
+        st = fs.statSync(abs)
+      } catch {
+        continue
+      }
+      if (!st.isDirectory()) continue
+      const real = realpathOrResolve(abs)
+      if (visitedDirs.has(real)) continue
+      visitedDirs.add(real)
       if (fs.existsSync(path.join(abs, ".git"))) candidates.push(abs)
       else scanDir(abs, depth + 1)
     }
   }
   scanDir(rootAbs, 1)
-  if (candidates.length === 1) {
-    return { abs: candidates[0], rel: toPosix(path.relative(rootAbs, candidates[0])) }
+  const byReal = new Map<string, string>()
+  for (const c of candidates) {
+    const real = realpathOrResolve(c)
+    if (!byReal.has(real)) byReal.set(real, c)
   }
-  if (candidates.length > 1) {
-    const names = candidates.map((c) => toPosix(path.relative(rootAbs, c))).sort()
-    return { error: `ditemukan beberapa repository di bawah root sesi: ${names.join(", ")} — tentukan lewat input repo atau path` }
+  const realCandidates = [...byReal.keys()].sort()
+  if (realCandidates.length === 1) {
+    return { abs: realCandidates[0], rel: relFromRoot(rootAbs, realCandidates[0], byReal.get(realCandidates[0])) }
   }
-  return { error: "bukan git repository — scope diff butuh git (atau gunakan input path)" }
+  if (realCandidates.length > 1) {
+    const names = realCandidates.map((c) => relFromRoot(rootAbs, c, byReal.get(c))).sort()
+    return detectError(
+      `ditemukan beberapa repository di bawah root sesi: ${names.join(", ")} — tentukan lewat input repo atau path`,
+      "multi_repo",
+      { multiRepo: true, candidates: realCandidates },
+    )
+  }
+  return detectError("bukan git repository — scope diff butuh git (atau gunakan input path)", "no_repo")
 }
+
+export interface SharedRoot {
+  abs: string
+  rel: string
+  isRepo: boolean
+}
+
+/**
+ * Satu resolver root bersama untuk collect/save/record/report, supaya
+ * tempat scanner menyimpan temuan selalu sama dengan tempat report
+ * mencarinya — nggak ada lagi divergensi root antar-mode. Tanpa repo
+ * eksplisit dan tanpa git sama sekali, fallback-nya root sesi; repo
+ * ambigu (multi_repo) atau repo eksplisit yang invalid tetap error
+ * terstruktur, bukan ditebak dari teks pesan.
+ */
+export async function resolveFindingsRoot(
+  root: string,
+  inputRepo?: string,
+  signal?: AbortSignal,
+): Promise<SharedRoot | DetectRepoError> {
+  const detected = await detectRepoRoot(root, inputRepo, signal)
+  if ("error" in detected) {
+    if (!inputRepo && detected.errorKind !== "multi_repo") {
+      return { abs: realpathOrResolve(path.resolve(root)), rel: ".", isRepo: false }
+    }
+    return detected
+  }
+  return { abs: detected.abs, rel: detected.rel, isRepo: true }
+}
+
+// Nama alias sesuai istilah "shared root resolver" di catatan audit.
+export const resolveSharedRoot = resolveFindingsRoot
 
 export function classifyAreas(relPath: string): string[] {
   const p = relPath.toLowerCase()
@@ -317,7 +422,7 @@ export async function reviewerScope(
     : input.base
       ? ["diff", "--shortstat", `${input.base}...HEAD`]
       : ["diff", "--shortstat", "HEAD"]
-  const ss = await git(root, shortstatArgs, signal)
+  const ss = await git(repoAbs, shortstatArgs, signal)
   const ins = ss.output.match(/(\d+) insertion/)?.[1]
   const del = ss.output.match(/(\d+) deletion/)?.[1]
 
@@ -350,9 +455,15 @@ const CODE_EXTS = new Set([
 ])
 
 export function collectCodeFiles(
-  root: string,
+  root: string | string[],
   relPaths: string[],
 ): { files: CodeFile[]; truncated: boolean } {
+  // Bisa diberi beberapa basis (mis. [repoRoot, rootSesi]): path hasil
+  // scope memang relatif terhadap repo, sedangkan file eksplisit dari
+  // pemakai biasanya relatif terhadap root sesi — coba berurutan,
+  // yang pertama ketemu yang dipakai. Tanpa ini, mode `files` diam-
+  // diam memindai 0 file setiap kali repo != root sesi.
+  const bases = (Array.isArray(root) ? root : [root]).filter(Boolean)
   const files: CodeFile[] = []
   let truncated = false
   for (const rel of relPaths.slice(0, 500)) {
@@ -361,15 +472,18 @@ export function collectCodeFiles(
       break
     }
     if (!CODE_EXTS.has(path.extname(rel).toLowerCase())) continue
-    const resolved = resolveInside(root, rel)
-    if (!resolved) continue
-    try {
-      const st = fs.statSync(resolved.abs)
-      if (!st.isFile() || st.size > 1_000_000) continue
-      files.push({ rel: resolved.rel, content: fs.readFileSync(resolved.abs, "utf8") })
-    } catch {}
+    for (const base of bases) {
+      const resolved = resolveInside(base, rel)
+      if (!resolved) continue
+      try {
+        const st = fs.statSync(resolved.abs)
+        if (!st.isFile() || st.size > 1_000_000) continue
+        files.push({ rel: resolved.rel, content: fs.readFileSync(resolved.abs, "utf8") })
+        break
+      } catch {}
+    }
   }
-  return { files, truncated }
+  return { files, truncated: truncated || relPaths.length > 500 }
 }
 
 function makeLineIndex(content: string): (index: number) => number {
@@ -453,32 +567,147 @@ interface LoopBlock {
   end: number
 }
 
+/**
+ * Kosongkan komentar (dan opsional string) tanpa mengubah panjang
+ * teks maupun posisi newline — offset semua kurung tetap akurat,
+ * tapi `// }` atau `"{"` di dalam komentar/string nggak lagi
+ * mengacau penghitungan kurung. Backtick/raw string tidak kenal
+ * escape di Go, jadi hanya quote ' dan " yang memperlakukan `\`.
+ */
+function maskCommentsAndStrings(content: string, maskStrings: boolean): string {
+  const out = content.split("")
+  const blank = (i: number) => {
+    if (out[i] !== "\n") out[i] = " "
+  }
+  let i = 0
+  while (i < content.length) {
+    const c = content[i]
+    const next = content[i + 1] ?? ""
+    if (c === "/" && next === "/") {
+      while (i < content.length && content[i] !== "\n") blank(i++)
+      continue
+    }
+    if (c === "/" && next === "*") {
+      blank(i++)
+      blank(i++)
+      while (i < content.length && !(content[i] === "*" && content[i + 1] === "/")) blank(i++)
+      if (i < content.length) blank(i++)
+      if (i < content.length) blank(i++)
+      continue
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const quote = c
+      if (maskStrings) blank(i)
+      i++
+      while (i < content.length && content[i] !== quote) {
+        if (quote !== "`" && content[i] === "\\") {
+          if (maskStrings) blank(i)
+          i++
+          if (i < content.length) {
+            if (maskStrings) blank(i)
+            i++
+          }
+          continue
+        }
+        // String biasa nggak boleh menyeberang baris; backtick boleh.
+        if (quote !== "`" && content[i] === "\n") break
+        if (maskStrings) blank(i)
+        i++
+      }
+      if (i < content.length && content[i] === quote) {
+        if (maskStrings) blank(i)
+        i++
+      }
+      continue
+    }
+    i++
+  }
+  return out.join("")
+}
+
+function matchingBrace(masked: string, openAt: number): number {
+  let depth = 0
+  for (let i = openAt; i < masked.length; i++) {
+    if (masked[i] === "{") depth++
+    else if (masked[i] === "}") {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function prevNonSpace(masked: string, at: number): string {
+  for (let i = at - 1; i >= 0; i--) {
+    if (masked[i] !== " " && masked[i] !== "\t" && masked[i] !== "\n" && masked[i] !== "\r") return masked[i]
+  }
+  return ""
+}
+
+function nextNonSpace(masked: string, at: number): string {
+  for (let i = at; i < masked.length; i++) {
+    if (masked[i] !== " " && masked[i] !== "\t" && masked[i] !== "\n" && masked[i] !== "\r") return masked[i]
+  }
+  return ""
+}
+
+/**
+ * Kurung `{...}` di header loop adalah literal komposit/objek, bukan
+ * badan loop — contohnya `range []int{1,2} { ... }` di Go. Tandanya:
+ * kurung balanced yang nilainya dilanjutkan ekspresi sesudahnya
+ * (`{` badan berikut, `.`, `[`, operator, `;` di header Go, dst),
+ * atau nilai literal yang menempel ke tipe/ekspresi di depannya.
+ */
+function isHeaderBrace(masked: string, openAt: number, closeAt: number): boolean {
+  const before = prevNonSpace(masked, openAt)
+  const after = nextNonSpace(masked, closeAt + 1)
+  if (!after) return false
+  if (after === "{") return true
+  const valueBefore = /[\w\])}]/.test(before)
+  if (!valueBefore) return false
+  if (after === "." || after === "[" || after === "(" || after === "," || after === ":" || after === "?") return true
+  if ("=<>!&|+-*/%".includes(after)) return true
+  // Header Go model C: literal di init berakhiran `;` sebelum badan.
+  if (after === ";") return true
+  return false
+}
+
 function findLoopBlocks(content: string): LoopBlock[] {
   const blocks: LoopBlock[] = []
+  const masked = maskCommentsAndStrings(content, true)
   const re = /\b(for\b|while\b|forEach\s*\(|\.map\s*\()/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(content)) !== null) {
-    const braceAt = content.indexOf("{", m.index)
-    if (braceAt < 0 || braceAt - m.index > 300) continue
-    let depth = 0
-    let quote = ""
-    for (let i = braceAt; i < content.length; i++) {
-      const c = content[i]
-      if (quote) {
-        if (c === "\\") i++
-        else if (c === quote) quote = ""
-        continue
-      }
-      if (c === '"' || c === "'" || c === "`") quote = c
-      else if (c === "{") depth++
-      else if (c === "}") {
-        depth--
-        if (depth === 0) {
-          blocks.push({ start: m.index, end: i + 1 })
+  while ((m = re.exec(masked)) !== null) {
+    const isCallback = m[1].startsWith(".") || m[1].startsWith("forEach")
+    let parenDepth = 0
+    let bodyAt = -1
+    for (let i = m.index; i < masked.length && i - m.index <= 1000; i++) {
+      const c = masked[i]
+      if (c === "(") parenDepth++
+      else if (c === ")") parenDepth = Math.max(0, parenDepth - 1)
+      else if (c === "{") {
+        const closeAt = matchingBrace(masked, i)
+        if (closeAt < 0) break
+        if (isCallback) {
+          // Badan callback: kurung pertama yang bukan objek literal
+          // hasil `=> ({...})`.
+          if (prevNonSpace(masked, i) !== "(") {
+            bodyAt = i
+            break
+          }
+        } else if (parenDepth > 0 || isHeaderBrace(masked, i, closeAt)) {
+          // Kurung di dalam kurung header / literal komposit: lewati
+          // kelompok balanced-nya, badan loop dicari sesudahnya.
+        } else {
+          bodyAt = i
           break
         }
+        i = closeAt
       }
     }
+    if (bodyAt < 0) continue
+    const closeAt = matchingBrace(masked, bodyAt)
+    if (closeAt >= 0) blocks.push({ start: m.index, end: closeAt + 1 })
   }
   return blocks
 }
@@ -503,13 +732,23 @@ export function scanPerformance(files: CodeFile[]): Finding[] {
     const blocks = findLoopBlocks(f.content)
     for (const b of blocks) {
       const body = f.content.slice(b.start, b.end)
-      if (/\.(query|findMany|findUnique|findFirst|fetch|request|execute)\s*\(|\bSELECT\b[^;]*\bFROM\b/i.test(body)) {
+      // Komentar di dalam badan dibuang dulu biar contoh kode di
+      // komentar nggak ikut terdeteksi; string tetap utuh supaya
+      // SQL polos di dalam string masih terbaca.
+      const bodyNoComments = maskCommentsAndStrings(body, false)
+      // Case-insensitive: db.Query (Go) sama bahayanya dengan
+      // db.query (JS). Verb Go QueryContext/Exec/ExecContext/Prepare
+      // dan QueryRow ikut dicek karena sama-sama bisa jadi N+1.
+      if (
+        /\.(query|querycontext|queryrow|queryrowcontext|exec|execcontext|prepare|preparecontext|findMany|findUnique|findFirst|fetch|request|execute)\s*\(/i.test(bodyNoComments) ||
+        /\bSELECT\b[^;]*\bFROM\b/i.test(body)
+      ) {
         findings.push({ file: f.rel, line: lineAt(b.start), severity: "high", type: "n_plus_one_risk", message: "panggilan DB/jaringan di dalam loop — curiga N+1, pertimbangkan batch/join/prefetch" })
       }
-      if (/new\s+(Map|Set|Array|List|HashMap|HashSet)\s*\(/.test(body)) {
+      if (/new\s+(Map|Set|Array|List|HashMap|HashSet)\s*\(/.test(bodyNoComments)) {
         findings.push({ file: f.rel, line: lineAt(b.start), severity: "low", type: "allocation_in_loop", message: "alokasi koleksi baru di dalam loop — cek apakah bisa dipindah keluar" })
       }
-      if (/\b(fs\.\w+Sync|execSync|time\.sleep|Thread\.sleep)\s*\(/.test(body)) {
+      if (/\b(fs\.\w+Sync|execSync|time\.sleep|Thread\.sleep)\s*\(/.test(bodyNoComments)) {
         findings.push({ file: f.rel, line: lineAt(b.start), severity: "medium", type: "blocking_in_loop", message: "panggilan pemblokir di dalam loop" })
       }
     }
@@ -551,23 +790,53 @@ export function extractAgentsRules(root: string): string[] {
 
 function classifyName(name: string): "snake" | "camel" | "pascal" | "kebab" | "other" {
   if (name.includes("-")) return "kebab"
-  if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(name)) return "snake"
+  // `_snake_case` dan `Pascal_Snake` juga snake — underscore di
+  // tengah nama telanjang bukan camel/pascal.
+  if (/^_?[A-Za-z][\w]*(_[\w]+)+$/.test(name)) return "snake"
   if (/^[A-Z]/.test(name) && !name.includes("_")) return "pascal"
   if (/^[a-z]/.test(name) && !name.includes("_")) return "camel"
   return "other"
 }
 
-function extractFunctionNames(rel: string, content: string): { name: string; line: number }[] {
+interface ExtractedFunctionName {
+  name: string
+  line: number
+  /** Kunci terqualifikasi untuk perbandingan varian, mis. `Client.Close` (Go method). */
+  key?: string
+  receiver?: string
+}
+
+/** Normalisasi receiver Go ke tipe saja: nama variabel & `*` dibuang. */
+function normalizeGoReceiver(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const tokens = raw.trim().replace(/\s+/g, " ").split(" ").filter(Boolean)
+  if (!tokens.length) return undefined
+  // `(c *Client)`, `(s Store[T])` -> tipenya; `(Client)`, `(*Client)` -> apa adanya.
+  const typePart = tokens.length >= 2 ? tokens.slice(1).join(" ") : tokens[0]
+  return typePart.replace(/^\*/, "") || undefined
+}
+
+function extractFunctionNames(rel: string, content: string): ExtractedFunctionName[] {
   const ext = path.extname(rel).toLowerCase()
-  const out: { name: string; line: number }[] = []
+  const out: ExtractedFunctionName[] = []
   const lines = content.split("\n")
   const pushMatches = (re: RegExp, lineIdx: number) => {
     for (const m of lines[lineIdx].matchAll(re)) out.push({ name: m[1], line: lineIdx + 1 })
   }
   lines.forEach((line, idx) => {
     if (ext === ".py") pushMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/g, idx)
-    else if (ext === ".go") pushMatches(/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/g, idx)
-    else if (ext === ".rs") pushMatches(/\bfn\s+([A-Za-z_]\w*)\s*\(/g, idx)
+    else if (ext === ".go") {
+      // Ada type-params generik opsional: func Map[T any](...) dan
+      // method func (s S[T]) Get[K comparable](...). Kunci metode
+      // menyertakan receiver biar Close milik dua tipe berbeda
+      // nggak terhitung sebagai fungsi yang sama.
+      const re = /^func\s+(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\(/g
+      for (const m of line.matchAll(re)) {
+        const receiver = normalizeGoReceiver(m[1])
+        const name = m[2]
+        out.push({ name, line: idx + 1, ...(receiver ? { receiver, key: `${receiver}.${name}` } : {}) })
+      }
+    } else if (ext === ".rs") pushMatches(/\bfn\s+([A-Za-z_]\w*)\s*\(/g, idx)
     else if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(ext)) {
       pushMatches(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g, idx)
       pushMatches(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, idx)
@@ -593,9 +862,10 @@ export function scanNaming(files: CodeFile[]): Finding[] {
   for (const [lang, names] of byLang) {
     if (lang === "go") {
       // Idiom Go: PascalCase untuk exported, camelCase untuk unexported —
-      // keduanya sah berdampingan. Hanya snake_case yang menyimpang.
+      // keduanya sah berdampingan. Hanya yang ber-underscore yang
+      // menyimpang, termasuk `_snake_case` dan `Pascal_Snake`.
       for (const n of names) {
-        if (classifyName(n.name) === "snake") {
+        if (classifyName(n.name) === "snake" || n.name.includes("_")) {
           findings.push({
             file: n.file,
             line: n.line,
@@ -649,12 +919,23 @@ export interface VariantComparison {
   onlyInB: { files: string[]; functions: { name: string; files: string[] }[]; goRequires: { path: string; version: string }[] }
   sharedFiles: number
   sharedFunctions: number
+  /** Total sebelum pemotongan output — pemanggil cukup memotong list-nya. */
+  onlyInACounts: { files: number; functions: number; goRequires: number }
+  onlyInBCounts: { files: number; functions: number; goRequires: number }
   truncated: boolean
 }
 
 function walkVariantFiles(dirAbs: string, cap = 5000): { files: string[]; truncated: boolean } {
   const files: string[] = []
   let truncated = false
+  // Symlink diikuti lewat statSync (Dirent symlink bukan isFile/
+  // isDirectory). Realpath yang sudah dikunjungi dijaga supaya
+  // symlink melingkar nggak bikin jalan tanpa akhir — dan folder
+  // yang sama nggak tercatat dua kali lewat dua nama.
+  const visitedDirs = new Set<string>()
+  try {
+    visitedDirs.add(fs.realpathSync(dirAbs))
+  } catch {}
   const walk = (dir: string): void => {
     if (truncated) return
     let entries: fs.Dirent[]
@@ -666,10 +947,25 @@ function walkVariantFiles(dirAbs: string, cap = 5000): { files: string[]; trunca
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const e of entries) {
       if (truncated) return
+      if (VARIANT_SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue
       const abs = path.join(dir, e.name)
-      if (e.isDirectory()) {
-        if (!VARIANT_SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(abs)
-      } else if (e.isFile()) {
+      let st: fs.Stats
+      try {
+        st = fs.statSync(abs)
+      } catch {
+        continue
+      }
+      if (st.isDirectory()) {
+        let real: string
+        try {
+          real = fs.realpathSync(abs)
+        } catch {
+          continue
+        }
+        if (visitedDirs.has(real)) continue
+        visitedDirs.add(real)
+        walk(abs)
+      } else if (st.isFile()) {
         if (files.length >= cap) {
           truncated = true
           return
@@ -683,15 +979,26 @@ function walkVariantFiles(dirAbs: string, cap = 5000): { files: string[]; trunca
   return { files, truncated }
 }
 
+function addExtractedFunctions(byName: Map<string, Set<string>>, rel: string, content: string): void {
+  for (const n of extractFunctionNames(rel, content)) {
+    // Method Go dikunci pakai receiver (`Client.Close`), fungsi
+    // biasa tetap nama telanjangnya.
+    const key = n.key ?? n.name
+    if (!byName.has(key)) byName.set(key, new Set())
+    byName.get(key)!.add(rel)
+  }
+}
+
+function sortedFunctionInventory(byName: Map<string, Set<string>>): { name: string; files: string[] }[] {
+  return [...byName.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([name, files]) => ({ name, files: [...files].sort() }))
+}
+
 export function inventoryFunctions(codeFiles: CodeFile[]): Map<string, string[]> {
   const byName = new Map<string, Set<string>>()
-  for (const f of codeFiles) {
-    for (const n of extractFunctionNames(f.rel, f.content)) {
-      if (!byName.has(n.name)) byName.set(n.name, new Set())
-      byName.get(n.name)!.add(f.rel)
-    }
-  }
-  return new Map([...byName.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => [k, [...v].sort()]))
+  for (const f of codeFiles) addExtractedFunctions(byName, f.rel, f.content)
+  return new Map(sortedFunctionInventory(byName).map((f) => [f.name, f.files]))
 }
 
 function parseGoRequires(text: string): { path: string; version: string }[] {
@@ -715,23 +1022,43 @@ function parseGoRequires(text: string): { path: string; version: string }[] {
 
 function inventorySide(dirAbs: string): { side: VariantSide; truncated: boolean } {
   const { files, truncated } = walkVariantFiles(dirAbs)
-  const codeFiles: CodeFile[] = []
+  // Nama fungsi diekstrak per file lalu isi file langsung dibuang —
+  // jangan materialisasi semua konten proyek di memori sekaligus.
+  const byName = new Map<string, Set<string>>()
   for (const rel of files) {
     if (!CODE_EXTS.has(path.extname(rel).toLowerCase())) continue
     try {
       const abs = path.join(dirAbs, rel)
       if (fs.statSync(abs).size > 1_000_000) continue
-      codeFiles.push({ rel, content: fs.readFileSync(abs, "utf8") })
+      addExtractedFunctions(byName, rel, fs.readFileSync(abs, "utf8"))
     } catch {}
   }
-  let goRequires: { path: string; version: string }[] = []
-  try {
-    goRequires = parseGoRequires(fs.readFileSync(path.join(dirAbs, "go.mod"), "utf8"))
-  } catch {}
+  // go.mod bisa bersarang (sub-modul); kumpulkan yang terbatas dari
+  // pohon file yang sudah terinventarisir, require dikunci per
+  // module path — yang paling dangkal menang bila ada konflik versi.
+  const goModFiles = files
+    .filter((f) => f === "go.mod" || f.endsWith("/go.mod"))
+    .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
+    .slice(0, 100)
+  const requiresByPath = new Map<string, string>()
+  for (const rel of goModFiles) {
+    let reqs: { path: string; version: string }[] = []
+    try {
+      reqs = parseGoRequires(fs.readFileSync(path.join(dirAbs, rel), "utf8"))
+    } catch {
+      continue
+    }
+    for (const r of reqs) {
+      if (!requiresByPath.has(r.path)) requiresByPath.set(r.path, r.version)
+    }
+  }
+  const goRequires = [...requiresByPath.entries()]
+    .map(([path, version]) => ({ path, version }))
+    .sort((a, b) => a.path.localeCompare(b.path))
   return {
     side: {
       files,
-      functions: [...inventoryFunctions(codeFiles).entries()].map(([name, files]) => ({ name, files })),
+      functions: sortedFunctionInventory(byName),
       goRequires,
     },
     truncated,
@@ -774,21 +1101,33 @@ export function compareVariants(
       .map(([path, version]) => ({ path, version }))
       .sort((x, y) => x.path.localeCompare(y.path))
 
+  const onlyInA = {
+    files: onlyFiles(aFiles, bFiles, allowAOnly),
+    functions: onlyFns(aFns, bFns, allowAOnly),
+    goRequires: onlyDeps(aReq, bReq, allowAOnly),
+  }
+  const onlyInB = {
+    files: onlyFiles(bFiles, aFiles, allowBOnly),
+    functions: onlyFns(bFns, aFns, allowBOnly),
+    goRequires: onlyDeps(bReq, aReq, allowBOnly),
+  }
   return {
     a: aInv.side,
     b: bInv.side,
-    onlyInA: {
-      files: onlyFiles(aFiles, bFiles, allowAOnly),
-      functions: onlyFns(aFns, bFns, allowAOnly),
-      goRequires: onlyDeps(aReq, bReq, allowAOnly),
-    },
-    onlyInB: {
-      files: onlyFiles(bFiles, aFiles, allowBOnly),
-      functions: onlyFns(bFns, aFns, allowBOnly),
-      goRequires: onlyDeps(bReq, aReq, allowBOnly),
-    },
+    onlyInA,
+    onlyInB,
     sharedFiles: [...aFiles].filter((f) => bFiles.has(f)).length,
     sharedFunctions: [...aFns.keys()].filter((n) => bFns.has(n)).length,
+    onlyInACounts: {
+      files: onlyInA.files.length,
+      functions: onlyInA.functions.length,
+      goRequires: onlyInA.goRequires.length,
+    },
+    onlyInBCounts: {
+      files: onlyInB.files.length,
+      functions: onlyInB.functions.length,
+      goRequires: onlyInB.goRequires.length,
+    },
     truncated: aInv.truncated || bInv.truncated,
   }
 }

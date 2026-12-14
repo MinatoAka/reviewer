@@ -3,8 +3,8 @@ import * as fs from "node:fs"
 import {
   collectCodeFiles,
   compareVariants,
-  detectRepoRoot,
   extractAgentsRules,
+  resolveFindingsRoot,
   resolveInside,
   reviewerScope,
   runFormatters,
@@ -98,29 +98,59 @@ const findingSchema = {
 function buildTools(state: State) {
   const { root } = state
 
+  function repoInputOf(input: any): string | undefined {
+    return typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined
+  }
+
+  /**
+   * Resolver root bersama — dipakai collect, simpan temuan, record,
+   * dan report biar semuanya selalu menunjuk direktori yang sama.
+   * `rootAbs` pada hasil collect adalah root repo efektif (bukan
+   * selalu root sesi), jadi formatter/vet juga jalan di root repo.
+   */
   async function collectFor(
     input: any,
     ctx: any,
-  ): Promise<{ files: CodeFile[]; error?: string; rootAbs: string }> {
-    let relPaths: string[]
-    let effectiveRoot = root
+  ): Promise<{ files: CodeFile[]; error?: string; rootAbs: string; storageRootAbs: string }> {
+    const repoInput = repoInputOf(input)
+    const sessionRoot = root
     if (Array.isArray(input?.files) && input.files.length) {
-      relPaths = input.files.filter((f: unknown) => typeof f === "string")
-    } else if (typeof input?.dir === "string" && input.dir.trim()) {
-      const scoped = await reviewerScope(root, { path: input.dir }, ctx?.signal)
-      if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: effectiveRoot }
-      relPaths = scoped.files.map((f) => f.path)
-    } else {
-      const scoped = await reviewerScope(
-        root,
-        { repo: typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined },
-        ctx?.signal,
-      )
-      if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: effectiveRoot }
-      effectiveRoot = scoped.repoRootAbs
-      relPaths = scoped.files.map((f) => f.path)
+      const relPaths = input.files.filter((f: unknown) => typeof f === "string")
+      // Mode files ikut menyelesaikan repo (jalur detectRepoRoot yang
+      // sama dengan scope): path hasil scope itu relatif terhadap
+      // repo, jadi coba repoRoot dulu lalu root sesi — urutan itu
+      // yang bikin round-trip scope -> scanner nggak memindai 0 file.
+      const shared = await resolveFindingsRoot(root, repoInput, ctx?.signal)
+      if ("error" in shared) return { files: [], error: shared.error, rootAbs: sessionRoot, storageRootAbs: sessionRoot }
+      const bases = [...new Set([shared.abs, sessionRoot])]
+      return {
+        files: collectCodeFiles(bases, relPaths).files,
+        rootAbs: shared.abs,
+        storageRootAbs: shared.abs,
+      }
     }
-    return { files: collectCodeFiles(effectiveRoot, relPaths).files, rootAbs: effectiveRoot }
+    if (typeof input?.dir === "string" && input.dir.trim()) {
+      const scoped = await reviewerScope(root, { path: input.dir }, ctx?.signal)
+      if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: sessionRoot, storageRootAbs: sessionRoot }
+      const shared = await resolveFindingsRoot(root, repoInput, ctx?.signal)
+      if ("error" in shared) return { files: [], error: shared.error, rootAbs: sessionRoot, storageRootAbs: sessionRoot }
+      // Path scope mode path relatif terhadap root sesi; repoRoot
+      // tetap dicoba sebagai fallback dan jadi tempat simpan temuan.
+      const bases = [...new Set([sessionRoot, shared.abs])]
+      return {
+        files: collectCodeFiles(bases, scoped.files.map((f) => f.path)).files,
+        rootAbs: shared.abs,
+        storageRootAbs: shared.abs,
+      }
+    }
+    const scoped = await reviewerScope(root, { repo: repoInput }, ctx?.signal)
+    if (!scoped.ok) return { files: [], error: scoped.error, rootAbs: sessionRoot, storageRootAbs: sessionRoot }
+    const effectiveRoot = scoped.repoRootAbs
+    return {
+      files: collectCodeFiles(effectiveRoot, scoped.files.map((f) => f.path)).files,
+      rootAbs: effectiveRoot,
+      storageRootAbs: effectiveRoot,
+    }
   }
 
   function scanner(category: string, scan: (files: CodeFile[]) => Finding[]) {
@@ -129,7 +159,7 @@ function buildTools(state: State) {
       if (collected.error) return jsonResult({ ok: false, findings: [], total: 0, error: collected.error })
       const findings = scan(collected.files)
       try {
-        saveCategory(collected.rootAbs, category, findings)
+        saveCategory(collected.storageRootAbs, category, findings)
       } catch {}
       const output: Record<string, unknown> = {
         ok: true,
@@ -179,7 +209,7 @@ function buildTools(state: State) {
     const { findings: formatted, formattersRun } = await runFormatters(collected.rootAbs, ctx?.signal)
     const findings = [...naming, ...formatted]
     try {
-      saveCategory(collected.rootAbs, "style", findings)
+      saveCategory(collected.storageRootAbs, "style", findings)
     } catch {}
     const output: Record<string, unknown> = {
       ok: true,
@@ -196,14 +226,12 @@ function buildTools(state: State) {
   const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
 
   async function findingsRootFor(input: any, ctx: any): Promise<{ abs: string } | { error: string }> {
-    const repoInput = typeof input?.repo === "string" && input.repo.trim() ? input.repo.trim() : undefined
-    const detected = await detectRepoRoot(root, repoInput, ctx?.signal)
-    if ("error" in detected) {
-      if (repoInput || detected.error.includes("beberapa repository")) return { error: detected.error }
-      // bukan repo git: temuan dari pemindaian file eksplisit tersimpan di root sesi
-      return { abs: root }
-    }
-    return { abs: detected.abs }
+    // Pakai resolver bersama yang sama dengan collectFor — keputusan
+    // ambigu/salah diambil dari errorKind terstruktur di
+    // detectRepoRoot, bukan dari mencocokkan teks pesan manusia.
+    const shared = await resolveFindingsRoot(root, repoInputOf(input), ctx?.signal)
+    if ("error" in shared) return { error: shared.error }
+    return { abs: shared.abs }
   }
 
   const record = async (input: any, ctx: any) => {
@@ -225,6 +253,10 @@ function buildTools(state: State) {
         !file.startsWith("/") &&
         !/^[A-Za-z]:/.test(file) &&
         !file.includes("://") &&
+        // Path traversal dilarang: nggak ada segmen `..` dan nggak
+        // ada backslash (pemisah Windows) di field file sama sekali.
+        !file.includes("\\") &&
+        !file.split("/").includes("..") &&
         Number.isInteger(line) &&
         line >= 1 &&
         (severity === "high" || severity === "medium" || severity === "low") &&
@@ -278,15 +310,34 @@ function buildTools(state: State) {
     const allow = (v: unknown): string[] =>
       Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 200) : []
     const cmp = compareVariants(aRes.resolved.abs, bRes.resolved.abs, allow(input?.allowAOnly), allow(input?.allowBOnly))
+    // Output dibatasi per list (500) plus totalnya, biar proyek
+    // besar nggak membanjiri konteks model dengan daftar raksasa.
+    const CAP = 500
+    const capped = (side: typeof cmp.onlyInA) => ({
+      files: side.files.slice(0, CAP),
+      functions: side.functions.slice(0, CAP),
+      goRequires: side.goRequires.slice(0, CAP),
+    })
+    const cappedA = capped(cmp.onlyInA)
+    const cappedB = capped(cmp.onlyInB)
+    const wasCapped =
+      cappedA.files.length !== cmp.onlyInA.files.length ||
+      cappedA.functions.length !== cmp.onlyInA.functions.length ||
+      cappedA.goRequires.length !== cmp.onlyInA.goRequires.length ||
+      cappedB.files.length !== cmp.onlyInB.files.length ||
+      cappedB.functions.length !== cmp.onlyInB.functions.length ||
+      cappedB.goRequires.length !== cmp.onlyInB.goRequires.length
     return jsonResult({
       ok: true,
       a: { path: aRes.resolved.rel, files: cmp.a.files.length, functions: cmp.a.functions.length },
       b: { path: bRes.resolved.rel, files: cmp.b.files.length, functions: cmp.b.functions.length },
-      only_in_a: cmp.onlyInA,
-      only_in_b: cmp.onlyInB,
+      only_in_a: cappedA,
+      only_in_b: cappedB,
+      only_in_a_counts: cmp.onlyInACounts,
+      only_in_b_counts: cmp.onlyInBCounts,
       shared_files: cmp.sharedFiles,
       shared_functions: cmp.sharedFunctions,
-      ...(cmp.truncated ? { truncated: true } : {}),
+      ...(cmp.truncated || wasCapped ? { truncated: true } : {}),
     })
   }
 

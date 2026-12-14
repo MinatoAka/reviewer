@@ -5,7 +5,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
-import { classifyAreas, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
+import { classifyAreas, compareVariants, detectRepoRoot, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
@@ -80,6 +80,21 @@ function gitFixture(): string {
   run("add", "-A")
   run("commit", "-m", "awal")
   return root
+}
+
+function makeRepo(dir: string, files: Record<string, string>): string {
+  fs.mkdirSync(dir, { recursive: true })
+  const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" })
+  run("init", "-b", "main")
+  run("config", "user.email", "test@example.com")
+  run("config", "user.name", "Test")
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
+    fs.writeFileSync(path.join(dir, rel), content)
+  }
+  run("add", "-A")
+  run("commit", "-m", "awal")
+  return dir
 }
 
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
@@ -408,5 +423,275 @@ describe("report gate", () => {
     assert.equal(out.ok, true, JSON.stringify(out))
     assert.ok(out.rules.some((r: string) => r.includes("snake_case")))
     assert.ok(out.findings.length >= 1)
+  })
+})
+
+describe("regresi audit R1/R2: normalisasi repo root + symlink", () => {
+  test("R1: repo eksplisit berupa subdir dinormalisasi ke toplevel git", async () => {
+    const parent = tempRoot()
+    const repo = makeRepo(path.join(parent, "proj"), { "main.go": "package main\n", "src/nested/keep.txt": "simpan\n" })
+    fs.writeFileSync(path.join(repo, "main.go"), "package main\n// TODO: rapikan\n")
+
+    const detected = await detectRepoRoot(parent, "proj/src/nested")
+    assert.ok(!("error" in detected), JSON.stringify(detected))
+    assert.equal(detected.abs, fs.realpathSync(repo))
+    assert.equal(detected.rel, "proj")
+
+    const { call } = await loadPlugin(parent)
+    const scoped = await call("reviewer_scope", { repo: "proj/src" })
+    assert.equal(scoped.ok, true, JSON.stringify(scoped))
+    assert.equal(scoped.repo, "proj")
+    assert.deepEqual(scoped.files.map((f: any) => f.path), ["main.go"])
+
+    const scanned = await call("reviewer_code", { repo: "proj/src" })
+    assert.equal(scanned.ok, true, JSON.stringify(scanned))
+    assert.equal(scanned.files_scanned, 1, "mode default lewat repo subdir harus tetap memindai file")
+    assert.ok(scanned.findings.some((f: any) => f.type === "incomplete_marker"))
+  })
+
+  test("R2: root sesi symlink tidak menghasilkan rel ../ sampah", async () => {
+    const parent = tempRoot()
+    const repo = makeRepo(path.join(parent, "proj"), { "main.go": "package main\n" })
+    fs.writeFileSync(path.join(repo, "main.go"), "package main\n// berubah\n// lagi\n")
+
+    // Root sesi menunjuk repo lewat symlink.
+    const linkHolder = tempRoot()
+    const repoLink = path.join(linkHolder, "link-repo")
+    fs.symlinkSync(repo, repoLink, "dir")
+    const viaRepoLink = await loadPlugin(repoLink)
+    const scoped1 = await viaRepoLink.call("reviewer_scope", {})
+    assert.equal(scoped1.ok, true, JSON.stringify(scoped1))
+    assert.ok(!String(scoped1.repo).includes(".."), `repo harus bersih, dapat ${scoped1.repo}`)
+    assert.deepEqual(scoped1.files.map((f: any) => f.path), ["main.go"])
+    assert.equal(scoped1.stats.insertions, 2, "shortstat harus jalan di repoAbs, bukan root sesi")
+
+    // Root sesi folder induk lewat symlink: autodetect subrepo.
+    const parentLink = path.join(linkHolder, "link-parent")
+    fs.symlinkSync(parent, parentLink, "dir")
+    const viaParentLink = await loadPlugin(parentLink)
+    const scoped2 = await viaParentLink.call("reviewer_scope", {})
+    assert.equal(scoped2.ok, true, JSON.stringify(scoped2))
+    assert.equal(scoped2.repo, "proj")
+    assert.deepEqual(scoped2.files.map((f: any) => f.path), ["main.go"])
+
+    // Subrepo di dalam root hanya lewat symlink ke luar root: tetap
+    // ketemu dan namanya nama symlink-nya, bukan jalur ../ lain.
+    const holder2 = tempRoot()
+    fs.symlinkSync(repo, path.join(holder2, "linked-proj"), "dir")
+    const viaLinkedSub = await loadPlugin(holder2)
+    const scoped3 = await viaLinkedSub.call("reviewer_scope", {})
+    assert.equal(scoped3.ok, true, JSON.stringify(scoped3))
+    assert.equal(scoped3.repo, "linked-proj")
+    assert.deepEqual(scoped3.files.map((f: any) => f.path), ["main.go"])
+  })
+
+  test("R4: multi-repo dilaporkan lewat errorKind terstruktur, bukan teks pesan", async () => {
+    const parent = tempRoot()
+    makeRepo(path.join(parent, "repo-a"), { "a.txt": "a\n" })
+    makeRepo(path.join(parent, "repo-b"), { "b.txt": "b\n" })
+    const detected = await detectRepoRoot(parent)
+    assert.ok("error" in detected)
+    if ("error" in detected) {
+      assert.equal(detected.errorKind, "multi_repo")
+      assert.equal(detected.code, "multi_repo")
+      assert.equal(detected.multiRepo, true)
+      assert.equal(detected.candidates?.length, 2)
+    }
+    const { call } = await loadPlugin(parent)
+    const report = await call("reviewer_report", {})
+    assert.equal(report.ok, false)
+    assert.match(report.error, /beberapa repository/)
+  })
+})
+
+describe("regresi audit R3/R4: mode files round-trip dengan output scope", () => {
+  test("files repo-relatif termindai dan temuan terlihat oleh report autodetect", async () => {
+    const parent = tempRoot()
+    const repo = makeRepo(path.join(parent, "proj"), { "app.ts": "export const x = 1\n" })
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const x = 1\nconsole.log('halo')\n// TODO: bereskan\n")
+    const { call } = await loadPlugin(parent)
+
+    const scoped = await call("reviewer_scope", {})
+    assert.equal(scoped.ok, true, JSON.stringify(scoped))
+    const scopePaths = scoped.files.map((f: any) => f.path)
+    assert.deepEqual(scopePaths, ["app.ts"])
+
+    const scanned = await call("reviewer_code", { files: scopePaths })
+    assert.equal(scanned.ok, true, JSON.stringify(scanned))
+    assert.equal(scanned.files_scanned, 1, "path repo-relatif dari scope harus ketemu file-nya")
+    assert.ok(scanned.findings.some((f: any) => f.type === "debug_leftover"))
+
+    const report = await call("reviewer_report", {})
+    assert.equal(report.ok, true, JSON.stringify(report))
+    assert.ok(report.findings.some((f: any) => f.type === "debug_leftover"), "temuan mode files harus terlihat report")
+
+    const sessionRelative = await call("reviewer_code", { files: ["proj/app.ts"] })
+    assert.equal(sessionRelative.files_scanned, 1, "path relatif root sesi tetap harus bisa")
+  })
+
+  test("R9: record menolak traversal ../ dan backslash pada field file", async () => {
+    const root = tempRoot()
+    const { call } = await loadPlugin(root)
+    const base = { line: 1, severity: "high", type: "logic_bug", message: "pesan cukup panjang" }
+    for (const bad of ["../secret.go", "src/../secret.go", "..\\secret.go", "src\\main.go"]) {
+      const out = await call("reviewer_record", { findings: [{ ...base, file: bad }] })
+      assert.equal(out.ok, false, `file ${JSON.stringify(bad)} harus ditolak`)
+    }
+    const good = await call("reviewer_record", { findings: [{ ...base, file: "src/main.go" }] })
+    assert.equal(good.ok, true, JSON.stringify(good))
+  })
+})
+
+describe("regresi audit R5/R6: loop Go dan naming generik", () => {
+  test("R5: literal komposit []int{1,2} di header tidak memotong blok loop", () => {
+    const content = [
+      "package x",
+      "func f(db DB, ids []int) {",
+      " for _, id := range []int{1, 2, 3} {",
+      '   _, err := db.Query("SELECT id FROM t WHERE x = ?", id)',
+      "   _ = err",
+      " }",
+      " _ = ids",
+      "}",
+      "",
+    ].join("\n")
+    const findings = scanPerformance([cf("x.go", content)])
+    assert.ok(findings.some((f) => f.type === "n_plus_one_risk"), JSON.stringify(findings))
+  })
+
+  test("R5: kurung tutup di komentar/string di dalam loop tidak menutup blok lebih awal", () => {
+    const content = [
+      "package x",
+      "func f(db DB, ids []int) {",
+      " for _, id := range ids {",
+      "   // } kurung tutup palsu di komentar",
+      '   s := "}"',
+      "   _ = s",
+      '   _, err := db.ExecContext(ctx, "UPDATE t SET x = ?", id)',
+      "   _ = err",
+      " }",
+      "}",
+      "",
+    ].join("\n")
+    const findings = scanPerformance([cf("x.go", content)])
+    assert.ok(findings.some((f) => f.type === "n_plus_one_risk"), JSON.stringify(findings))
+  })
+
+  test("R5: verb Go Query/QueryContext/Exec/ExecContext/Prepare di loop terdeteksi N+1", () => {
+    for (const verb of ["Query", "QueryContext", "Exec", "ExecContext", "Prepare"]) {
+      const content = [
+        "package x",
+        "func f(db DB, ids []int) {",
+        " for _, id := range ids {",
+        `   _, _ = db.${verb}(ctx, "SELECT * FROM t WHERE id = ?", id)`,
+        " }",
+        "}",
+        "",
+      ].join("\n")
+      const findings = scanPerformance([cf("x.go", content)])
+      assert.ok(findings.some((f) => f.type === "n_plus_one_risk"), `${verb} harus terdeteksi: ${JSON.stringify(findings)}`)
+    }
+  })
+
+  test("R5: badan loop di ujung file (tanpa kode sesudahnya) tetap terdeteksi, termasuk loop bersarang", () => {
+    const whileContent = "while (next()) {\n db.query('SELECT id FROM t', 1)\n}\n"
+    assert.ok(scanPerformance([cf("a.ts", whileContent)]).some((f) => f.type === "n_plus_one_risk"))
+    const nestedContent = "for (const a of xs) {\n for (const b of ys) {\n  console.log(a, b)\n }\n}\n"
+    assert.ok(scanPerformance([cf("a.ts", nestedContent)]).some((f) => f.type === "nested_loop"))
+    const forOfContent = "for (const o of [{a: 1}, {a: 2}]) {\n db.query('SELECT id FROM t', o.a)\n}\n"
+    assert.ok(scanPerformance([cf("a.ts", forOfContent)]).some((f) => f.type === "n_plus_one_risk"))
+  })
+
+  test("R6: fungsi generik Go terbaca; _snake_case dan Pascal_Snake ditandai", () => {
+    const content = [
+      "package x",
+      "func Map[T any](in []T) []T { return in }",
+      "func AmbilData() {}",
+      "func Olah_data[T any](in T) T { return in }",
+      "func _simpan_data() {}",
+      "func Pascal_Snake() {}",
+      "",
+    ].join("\n")
+    const findings = scanNaming([cf("x.go", content)])
+    const flagged = findings.filter((f) => f.type === "naming_inconsistent").map((f) => f.message)
+    for (const name of ["Olah_data", "_simpan_data", "Pascal_Snake"]) {
+      assert.ok(flagged.some((m) => m.includes(name)), `${name} harus ditandai: ${JSON.stringify(flagged)}`)
+    }
+    assert.ok(!flagged.some((m) => m.includes("Map[T")), "Map generik yang sah tidak boleh ditandai")
+    assert.ok(!flagged.some((m) => m.includes("AmbilData")), "AmbilData yang sah tidak boleh ditandai")
+  })
+})
+
+describe("regresi audit R7/R8: varian go.mod bersarang, symlink, receiver", () => {
+  test("R7: nested go.mod, kunci receiver, dan hanya-di-satu-sisi yang benar", () => {
+    const root = tempRoot()
+    const mk = (name: string, files: Record<string, string>) => {
+      const dir = path.join(root, name)
+      fs.mkdirSync(dir, { recursive: true })
+      for (const [rel, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
+        fs.writeFileSync(path.join(dir, rel), content)
+      }
+      return dir
+    }
+    const a = mk("oss", {
+      "go.mod": "module example.com/oss\n\ngo 1.22\n\nrequire example.com/liba v1.0.0\n",
+      "sub/go.mod": "module example.com/sub\n\ngo 1.22\n\nrequire (\n\texample.com/libnested v1.2.3\n\texample.com/liba v9.9.9\n)\n",
+      "main.go": "package x\ntype C struct{}\nfunc (C) Close() {}\nfunc Shared() {}\n",
+    })
+    const b = mk("prem", {
+      "go.mod": "module example.com/prem\n\ngo 1.22\n\nrequire example.com/libb v2.0.0\n",
+      "main.go": "package x\ntype P struct{}\nfunc (P) Close() {}\nfunc Shared() {}\n",
+    })
+    const cmp = compareVariants(a, b)
+    const aReqs = cmp.onlyInA.goRequires
+    assert.ok(aReqs.some((r) => r.path === "example.com/libnested" && r.version === "v1.2.3"), JSON.stringify(aReqs))
+    assert.equal(aReqs.filter((r) => r.path === "example.com/liba").length, 1, "require dikunci per module path")
+    assert.equal(aReqs.find((r) => r.path === "example.com/liba")?.version, "v1.0.0", "go.mod paling dangkal menang")
+
+    const aFnNames = cmp.onlyInA.functions.map((f) => f.name)
+    const bFnNames = cmp.onlyInB.functions.map((f) => f.name)
+    assert.ok(aFnNames.includes("C.Close"), JSON.stringify(aFnNames))
+    assert.ok(bFnNames.includes("P.Close"), JSON.stringify(bFnNames))
+    assert.equal(cmp.sharedFunctions, 1, "Close milik receiver berbeda tidak boleh terhitung shared")
+    assert.equal(cmp.onlyInACounts.functions, cmp.onlyInA.functions.length)
+    assert.equal(cmp.onlyInBCounts.functions, cmp.onlyInB.functions.length)
+  })
+
+  test("R7: symlink direktori diikuti dan symlink melingkar tidak membuat walk berhenti", () => {
+    const root = tempRoot()
+    const sharedReal = path.join(root, "shared-real")
+    fs.mkdirSync(sharedReal, { recursive: true })
+    fs.writeFileSync(path.join(sharedReal, "extra.go"), "package x\nfunc OnlyLinked() {}\n")
+    const mkSide = (name: string, mainGo: string) => {
+      const dir = path.join(root, name)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, "main.go"), mainGo)
+      return dir
+    }
+    const a = mkSide("a-side", "package x\nfunc Shared() {}\n")
+    const b = mkSide("b-side", "package x\nfunc Shared() {}\n")
+    fs.symlinkSync(sharedReal, path.join(a, "linked"), "dir")
+    fs.symlinkSync(a, path.join(a, "loop"), "dir")
+
+    const cmp = compareVariants(a, b)
+    assert.ok(cmp.a.files.includes("linked/extra.go"), JSON.stringify(cmp.a.files))
+    assert.ok(cmp.onlyInA.functions.some((f) => f.name === "OnlyLinked"), JSON.stringify(cmp.onlyInA.functions))
+  })
+
+  test("R8: output variants dibatasi 500 per list dengan counts dan flag truncated", async () => {
+    const root = tempRoot()
+    const aDir = path.join(root, "a-side")
+    const bDir = path.join(root, "b-side")
+    fs.mkdirSync(aDir, { recursive: true })
+    fs.mkdirSync(bDir, { recursive: true })
+    for (let i = 0; i < 505; i++) fs.writeFileSync(path.join(aDir, `f${String(i).padStart(3, "0")}.txt`), "x\n")
+    fs.writeFileSync(path.join(bDir, "dummy.txt"), "x\n")
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_variants", { a: "a-side", b: "b-side" })
+    assert.equal(out.ok, true, JSON.stringify(out).slice(0, 400))
+    assert.equal(out.only_in_a.files.length, 500)
+    assert.equal(out.only_in_a_counts.files, 505)
+    assert.equal(out.truncated, true)
   })
 })
