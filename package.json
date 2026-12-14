@@ -1,0 +1,25 @@
+{
+  "name": "opencode-reviewer",
+  "version": "0.1.0",
+  "description": "Reviewer tools untuk OpenCode: scope diff + area risiko, scanner code/security/performance/style, dan laporan gerbang pre-release. Auto on/off per niat review.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test test/reviewer.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

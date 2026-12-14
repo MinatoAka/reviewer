@@ -1,0 +1,449 @@
+import { Plugin } from "@opencode/plugin"
+import {
+  collectCodeFiles,
+  extractAgentsRules,
+  reviewerScope,
+  runFormatters,
+  scanCode,
+  scanNaming,
+  scanPerformance,
+  scanSecurity,
+  type CodeFile,
+  type Finding,
+} from "./review.ts"
+import { loadFindings, saveCategory } from "./store.ts"
+
+// Reviewer tools: pemeriksaan pre-release berbasis diff. Tool terdaftar
+// selalu, tetapi hook `context` menyembunyikannya dari request model
+// sampai niat review terdeteksi (atau /review-on / forceOn) — nol beban
+// skema di sesi coding biasa.
+
+export interface ReviewerOptions {
+  enabled: boolean
+  forceOn: boolean
+}
+
+export function resolveOptions(raw: Record<string, unknown> | undefined): ReviewerOptions {
+  const o = raw ?? {}
+  return {
+    enabled: o.enabled !== false,
+    forceOn: o.forceOn === true,
+  }
+}
+
+const REVIEW_INTENT =
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan))\b/i
+
+export function detectReviewIntent(text: string): boolean {
+  return REVIEW_INTENT.test(text)
+}
+
+function collectText(value: unknown, depth = 0): string {
+  if (depth > 4 || value === null || value === undefined) return ""
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) return value.map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>
+    if (typeof o.text === "string" && (o.type === "text" || o.type === "input_text" || o.type === undefined)) {
+      return o.text
+    }
+    return [o.content, o.parts, o.text].map((v) => collectText(v, depth + 1)).filter(Boolean).join("\n")
+  }
+  return ""
+}
+
+/** Ekstrak teks pesan user terakhir dari berbagai bentuk pesan hook. */
+export function extractLatestUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return ""
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i] as Record<string, unknown> | undefined
+    if (!msg || msg.role !== "user") continue
+    const text = collectText(msg.content ?? msg.parts ?? msg.text)
+    if (text.trim()) return text
+  }
+  return ""
+}
+
+interface State {
+  root: string
+  options: ReviewerOptions
+  activeSessions: Map<string, boolean>
+  storage?: {
+    get?: (key: string) => Promise<unknown>
+    set?: (key: string, value: unknown) => Promise<unknown>
+  }
+}
+
+function jsonResult(output: Record<string, unknown>, metadata?: Record<string, unknown>) {
+  return { output, content: JSON.stringify(output), metadata: metadata ? { reviewer: metadata } : undefined }
+}
+
+const findingSchema = {
+  type: "object",
+  properties: {
+    file: { type: "string" },
+    line: { type: "number" },
+    severity: { type: "string", enum: ["high", "medium", "low"] },
+    type: { type: "string" },
+    message: { type: "string" },
+  },
+  required: ["file", "line", "severity", "type", "message"],
+  additionalProperties: true,
+}
+
+function buildTools(state: State) {
+  const { root } = state
+
+  async function collectFor(input: any, ctx: any): Promise<{ files: CodeFile[]; error?: string }> {
+    let relPaths: string[]
+    if (Array.isArray(input?.files) && input.files.length) {
+      relPaths = input.files.filter((f: unknown) => typeof f === "string")
+    } else if (typeof input?.dir === "string" && input.dir.trim()) {
+      const scoped = await reviewerScope(root, { path: input.dir }, ctx?.signal)
+      if (!scoped.ok) return { files: [], error: scoped.error }
+      relPaths = scoped.files.map((f) => f.path)
+    } else {
+      const scoped = await reviewerScope(root, {}, ctx?.signal)
+      if (!scoped.ok) return { files: [], error: scoped.error }
+      relPaths = scoped.files.map((f) => f.path)
+    }
+    return { files: collectCodeFiles(root, relPaths).files }
+  }
+
+  function scanner(category: string, scan: (files: CodeFile[]) => Finding[]) {
+    return async (input: any, ctx: any) => {
+      const collected = await collectFor(input, ctx)
+      if (collected.error) return jsonResult({ ok: false, findings: [], total: 0, error: collected.error })
+      const findings = scan(collected.files)
+      try {
+        saveCategory(root, category, findings)
+      } catch {}
+      const output: Record<string, unknown> = {
+        ok: true,
+        findings: findings.slice(0, 50),
+        total: findings.length,
+        files_scanned: collected.files.length,
+      }
+      if (findings.length > 50) output.truncated = true
+      return jsonResult(output)
+    }
+  }
+
+  const scope = async (input: any, ctx: any) => {
+    const r = await reviewerScope(
+      root,
+      {
+        base: typeof input?.base === "string" && input.base.trim() ? input.base.trim() : undefined,
+        staged: input?.staged === true,
+        path: typeof input?.path === "string" && input.path.trim() ? input.path : undefined,
+      },
+      ctx?.signal,
+    )
+    if (!r.ok) return jsonResult({ ok: false, files: [], commits: [], areas: [], error: r.error })
+    return jsonResult({
+      ok: true,
+      mode: r.mode,
+      files: r.files,
+      commits: r.commits,
+      areas: r.areas,
+      stats: r.stats,
+      ...(r.truncated ? { truncated: true } : {}),
+    })
+  }
+
+  const code = scanner("code", scanCode)
+  const security = scanner("security", scanSecurity)
+  const performance = scanner("performance", scanPerformance)
+
+  const style = async (input: any, ctx: any) => {
+    const collected = await collectFor(input, ctx)
+    if (collected.error) {
+      return jsonResult({ ok: false, findings: [], total: 0, rules: [], formatters_run: [], error: collected.error })
+    }
+    const naming = scanNaming(collected.files)
+    const { findings: formatted, formattersRun } = await runFormatters(root, ctx?.signal)
+    const findings = [...naming, ...formatted]
+    try {
+      saveCategory(root, "style", findings)
+    } catch {}
+    const output: Record<string, unknown> = {
+      ok: true,
+      findings: findings.slice(0, 50),
+      total: findings.length,
+      rules: extractAgentsRules(root),
+      formatters_run: formattersRun,
+      files_scanned: collected.files.length,
+    }
+    if (findings.length > 50) output.truncated = true
+    return jsonResult(output)
+  }
+
+  const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
+
+  const report = async () => {
+    const byCategory = loadFindings(root)
+    const all = Object.values(byCategory).flat()
+    if (!Object.keys(byCategory).length) {
+      return jsonResult({
+        ok: false,
+        gate: "fail",
+        counts: { high: 0, medium: 0, low: 0, total: 0 },
+        findings: [],
+        error: "belum ada temuan tersimpan — jalankan reviewer_code/security/performance/style dulu",
+      })
+    }
+    const counts = { high: 0, medium: 0, low: 0, total: all.length }
+    for (const f of all) {
+      if (f.severity === "high") counts.high++
+      else if (f.severity === "medium") counts.medium++
+      else counts.low++
+    }
+    const sorted = [...all].sort(
+      (a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line,
+    )
+    return jsonResult({
+      ok: true,
+      gate: counts.high > 0 ? "fail" : "pass",
+      counts,
+      findings: sorted.slice(0, 100),
+      ...(all.length > 100 ? { truncated: true } : {}),
+    })
+  }
+
+  return { scope, code, security, performance, style, report }
+}
+
+export default Plugin.define({
+  id: "reviewer",
+  async setup(ctx) {
+    const options = resolveOptions(ctx.options as Record<string, unknown> | undefined)
+    const loc = ctx.location as any
+    const root: string = loc?.project?.canonical ?? loc?.directory ?? process.cwd()
+    const state: State = {
+      root: String(root),
+      options,
+      activeSessions: new Map(),
+      storage: (ctx as any).storage,
+    }
+
+    if (!options.enabled) {
+      console.log("[reviewer] nonaktif")
+      return
+    }
+    console.log(`[reviewer] aktif (root=${state.root}, forceOn=${options.forceOn}, tools tersembunyi sampai niat review terdeteksi)`)
+
+    const tools = buildTools(state)
+
+    const setActive = async (sessionID: string, value: boolean) => {
+      state.activeSessions.set(sessionID, value)
+      try {
+        await state.storage?.set?.(`active:${sessionID}`, value)
+      } catch {}
+    }
+    const isActive = async (sessionID: string): Promise<boolean> => {
+      if (options.forceOn) return true
+      const local = state.activeSessions.get(sessionID)
+      if (local !== undefined) return local
+      try {
+        const stored = await state.storage?.get?.(`active:${sessionID}`)
+        if (stored === true) {
+          state.activeSessions.set(sessionID, true)
+          return true
+        }
+      } catch {}
+      return false
+    }
+
+    // Sembunyikan tool reviewer dari request model kecuali sesi ini
+    // sedang dalam mode review (niat terdeteksi, /review-on, atau forceOn).
+    try {
+      if (typeof ctx.session?.hook === "function") {
+        await ctx.session.hook("context", async (event: any) => {
+          const sessionID = String(event.sessionID ?? "")
+          let active = await isActive(sessionID)
+          if (!active) {
+            const text = extractLatestUserText(event.messages)
+            if (text && detectReviewIntent(text)) {
+              active = true
+              await setActive(sessionID, true)
+            }
+          }
+          if (!active && event.tools && typeof event.tools === "object") {
+            for (const key of Object.keys(event.tools)) {
+              if (key.startsWith("reviewer_")) delete event.tools[key]
+            }
+          }
+        })
+      }
+    } catch (err) {
+      console.error("[reviewer] pendaftaran hook context dilewati:", err)
+    }
+
+    // Override manual di dalam sesi: /review-on dan /review-off.
+    try {
+      if (typeof ctx.command?.transform === "function") {
+        await ctx.command.transform((editor: any) => {
+          editor.add({
+            name: "review-on",
+            description: "Aktifkan mode review untuk sesi ini (tool reviewer_* muncul pada request berikutnya)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), true)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode review aktif untuk sesi ini. Pakai tool reviewer_* (scope, code, security, performance, style, report) untuk meninjau perubahan sebelum rilis.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+          editor.add({
+            name: "review-off",
+            description: "Nonaktifkan mode review untuk sesi ini (tool reviewer_* disembunyikan lagi)",
+            execute: async ({ sessionID, prompt, delivery }: any) => {
+              await setActive(String(sessionID), false)
+              await ctx.session.prompt({
+                ...prompt,
+                sessionID,
+                text: `Mode review nonaktif untuk sesi ini. Jangan pakai tool reviewer_*.\n${prompt?.text ?? ""}`,
+                delivery,
+              })
+            },
+          })
+        })
+      }
+    } catch (err) {
+      console.error("[reviewer] pendaftaran command dilewati:", err)
+    }
+
+    await ctx.tool.transform((editor) => {
+      editor.namespace({
+        name: "reviewer",
+        description:
+          "Reviewer tools for pre-release code review: diff scope with risk areas, code/security/performance/style scanners, and a gated report",
+      })
+      editor.add({
+        name: "scope",
+        description:
+          "Determine the review scope: changed files (worktree/staged/base ref/a path), commits, diff stats, and risk areas (auth/payment/database/concurrency/network/ui/config).",
+        input: {
+          type: "object",
+          properties: {
+            base: { type: "string", description: "Base ref to diff against HEAD (e.g. main)" },
+            staged: { type: "boolean", description: "Only staged changes" },
+            path: { type: "string", description: "A specific file/directory to review instead of git scope" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            mode: { type: "string" },
+            files: { type: "array", items: { type: "object", additionalProperties: true } },
+            commits: { type: "array", items: { type: "string" } },
+            areas: { type: "array", items: { type: "string" } },
+            stats: { type: "object", additionalProperties: true },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.scope,
+      })
+      const scanInput = {
+        type: "object",
+        properties: {
+          files: { type: "array", items: { type: "string" }, description: "Explicit files to scan (overrides scope)" },
+          dir: { type: "string", description: "Directory to scan (default: files changed in the working tree)" },
+        },
+        additionalProperties: false,
+      }
+      const scanOutput = {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          findings: { type: "array", items: findingSchema },
+          total: { type: "number" },
+          files_scanned: { type: "number" },
+          truncated: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok"],
+        additionalProperties: true,
+      }
+      editor.add({
+        name: "code",
+        description:
+          "Scan code for review smells: empty catches, swallowed promises, debug leftovers, unsafe type casts, TODO markers, and lint suppressions. Findings are saved for reviewer_report.",
+        input: scanInput,
+        output: scanOutput,
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.code,
+      })
+      editor.add({
+        name: "security",
+        description:
+          "Deep code-security patterns beyond secrets: SQL/command injection shapes, weak crypto, disabled TLS verification, CORS wildcards, unsafe deserialization, SSRF/path-traversal shapes. (For hardcoded secrets use builder_audit_secrets.)",
+        input: scanInput,
+        output: scanOutput,
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.security,
+      })
+      editor.add({
+        name: "performance",
+        description:
+          "Scan code hotspots: likely N+1 queries/fetches inside loops, SELECT *, queries without LIMIT, blocking sync calls, nested loops, and allocations inside loops.",
+        input: scanInput,
+        output: scanOutput,
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.performance,
+      })
+      editor.add({
+        name: "style",
+        description:
+          "Check style consistency: run the project's own formatters/linters (gofmt/go vet/npm lint when configured), extract AGENTS.md conventions, and flag naming-style outliers.",
+        input: scanInput,
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            findings: { type: "array", items: findingSchema },
+            total: { type: "number" },
+            files_scanned: { type: "number" },
+            truncated: { type: "boolean" },
+            rules: { type: "array", items: { type: "string" } },
+            formatters_run: { type: "array", items: { type: "string" } },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.style,
+      })
+      editor.add({
+        name: "report",
+        description:
+          "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists).",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            gate: { type: "string", enum: ["pass", "fail"] },
+            counts: { type: "object", additionalProperties: true },
+            findings: { type: "array", items: findingSchema },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.report,
+      })
+    })
+  },
+})

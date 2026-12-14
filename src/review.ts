@@ -1,0 +1,610 @@
+import * as fs from "node:fs"
+import * as path from "node:path"
+import { spawn } from "node:child_process"
+import { StringDecoder } from "node:string_decoder"
+
+// Logika review: scope diff berbasis git, klasifikasi area risiko,
+// dan scanner pola statis untuk code/security/performance/style.
+// Semua heuristik deterministik — penilaian semantik logika tetap
+// dilakukan model dari paket konteks yang disiapkan tool ini.
+
+export interface Finding {
+  file: string
+  line: number
+  severity: "high" | "medium" | "low"
+  type: string
+  message: string
+}
+
+export interface CaptureResult {
+  code: number | null
+  output: string
+  timedOut: boolean
+  aborted: boolean
+  spawnError?: string
+}
+
+export async function runCapture(opts: {
+  program: string
+  args: string[]
+  cwd: string
+  timeoutMs?: number
+  signal?: AbortSignal
+  maxOutputChars?: number
+}): Promise<CaptureResult> {
+  if (opts.signal?.aborted) return { code: null, output: "", timedOut: false, aborted: true }
+  const cap = opts.maxOutputChars ?? 1_000_000
+  const timeoutMs = opts.timeoutMs ?? 60000
+  return new Promise((resolve) => {
+    let settled = false
+    let timedOut = false
+    let aborted = false
+    let spawnError: string | undefined
+    let output = ""
+    const dec = new StringDecoder("utf8")
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let killTimer: ReturnType<typeof setTimeout> | undefined
+    const finish = (code: number | null) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (killTimer) clearTimeout(killTimer)
+      opts.signal?.removeEventListener("abort", onAbort)
+      output += dec.end()
+      resolve({ code, output: output.slice(-cap), timedOut, aborted, spawnError })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(opts.program, opts.args, { cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"] })
+    } catch (err) {
+      resolve({ code: null, output: "", timedOut: false, aborted: false, spawnError: (err as Error).message })
+      return
+    }
+    const onData = (d: Buffer) => {
+      output = (output + dec.write(d)).slice(-cap * 2)
+    }
+    child.stdout?.on("data", onData)
+    child.stderr?.on("data", onData)
+    child.on("error", (err) => {
+      spawnError = err.message
+      finish(null)
+    })
+    child.on("close", (code) => finish(code))
+    const terminate = (kind: "timeout" | "abort") => {
+      if (settled) return
+      if (kind === "timeout") timedOut = true
+      else aborted = true
+      try {
+        child.kill("SIGTERM")
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL")
+        } catch {}
+      }, 1500)
+      killTimer.unref?.()
+    }
+    timer = setTimeout(() => terminate("timeout"), timeoutMs)
+    timer.unref?.()
+    const onAbort = () => terminate("abort")
+    if (opts.signal) {
+      if (opts.signal.aborted) terminate("abort")
+      else opts.signal.addEventListener("abort", onAbort, { once: true })
+    }
+  })
+}
+
+async function git(root: string, args: string[], signal?: AbortSignal): Promise<CaptureResult> {
+  return runCapture({ program: "git", args, cwd: root, timeoutMs: 30000, signal })
+}
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join("/")
+}
+
+export function resolveInside(root: string, input: string): { abs: string; rel: string } | undefined {
+  const rootAbs = path.resolve(root)
+  const abs = path.isAbsolute(input) ? path.resolve(input) : path.resolve(rootAbs, input)
+  const rel = path.relative(rootAbs, abs)
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return undefined
+  let ancestor = abs
+  for (;;) {
+    try {
+      fs.lstatSync(ancestor)
+      break
+    } catch {
+      const parent = path.dirname(ancestor)
+      if (parent === ancestor) return undefined
+      ancestor = parent
+    }
+  }
+  try {
+    const realRoot = fs.realpathSync(rootAbs)
+    const realAbs = path.join(fs.realpathSync(ancestor), path.relative(ancestor, abs))
+    const relReal = path.relative(realRoot, realAbs)
+    if (relReal === ".." || relReal.startsWith(".." + path.sep) || path.isAbsolute(relReal)) return undefined
+  } catch {
+    return undefined
+  }
+  return { abs, rel: toPosix(rel) }
+}
+
+// --- scope ------------------------------------------------------------------
+
+export interface ScopeFile {
+  path: string
+  status?: string
+  areas: string[]
+}
+
+export type ScopeResult =
+  | {
+      ok: true
+      mode: string
+      files: ScopeFile[]
+      commits: string[]
+      areas: string[]
+      stats: { insertions: number; deletions: number }
+      truncated: boolean
+    }
+  | { ok: false; error: string }
+
+export function classifyAreas(relPath: string): string[] {
+  const p = relPath.toLowerCase()
+  const areas: string[] = []
+  const has = (...needles: string[]) => needles.some((n) => p.includes(n))
+  if (has("auth", "login", "session", "token", "password", "credential", "permission", "oauth", "jwt")) areas.push("auth")
+  if (has("payment", "billing", "checkout", "price", "invoice", "transfer", "bank", "wallet")) areas.push("payment")
+  if (has("migration", "schema", ".sql", "/db/", "database", "/model", "repository")) areas.push("database")
+  if (has("goroutine", "thread", "lock", "atomic", "queue", "channel", "worker", "pool", "concurren")) areas.push("concurrency")
+  if (has("http", "/api/", "server", "client", "fetch", "websocket", "grpc", "route")) areas.push("network")
+  if (has("config", ".env", "setting", "secret")) areas.push("config")
+  if (/\.(tsx|jsx|vue|svelte|css|scss|html)$/.test(p)) areas.push("ui")
+  if (has("test", "spec", "__tests__")) areas.push("tests")
+  return areas.length ? areas : ["general"]
+}
+
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".nuxt", "coverage", "vendor"])
+
+export async function reviewerScope(
+  root: string,
+  input: { base?: string; staged?: boolean; path?: string },
+  signal?: AbortSignal,
+): Promise<ScopeResult> {
+  // mode path: satu file/direktori eksplisit, tanpa git
+  if (input.path) {
+    const resolved = resolveInside(root, input.path)
+    if (!resolved) return { ok: false, error: `path di luar proyek atau tidak valid: ${input.path}` }
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(resolved.abs)
+    } catch {
+      return { ok: false, error: `tidak ditemukan: ${input.path}` }
+    }
+    const files: ScopeFile[] = []
+    const collect = (abs: string, rel: string) => {
+      if (files.length >= 500) return
+      files.push({ path: rel, areas: classifyAreas(rel) })
+    }
+    if (stat.isFile()) {
+      collect(resolved.abs, resolved.rel)
+    } else if (stat.isDirectory()) {
+      const walk = (dir: string): void => {
+        if (files.length >= 500) return
+        let entries: fs.Dirent[]
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true })
+        } catch {
+          return
+        }
+        for (const e of entries) {
+          const abs = path.join(dir, e.name)
+          if (e.isDirectory()) {
+            if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(abs)
+          } else if (e.isFile()) collect(abs, toPosix(path.relative(path.resolve(root), abs)))
+        }
+      }
+      walk(resolved.abs)
+    } else {
+      return { ok: false, error: `bukan file/direktori: ${input.path}` }
+    }
+    return {
+      ok: true,
+      mode: "path",
+      files: files.sort((a, b) => a.path.localeCompare(b.path)),
+      commits: [],
+      areas: [...new Set(files.flatMap((f) => f.areas))].sort(),
+      stats: { insertions: 0, deletions: 0 },
+      truncated: files.length >= 500,
+    }
+  }
+
+  const repo = await git(root, ["rev-parse", "--is-inside-work-tree"], signal)
+  if (repo.code !== 0 || repo.output.trim() !== "true") {
+    return { ok: false, error: "bukan git repository — scope diff butuh git (atau gunakan input path)" }
+  }
+
+  const mode = input.staged ? "staged" : input.base ? "base" : "worktree"
+  const fileMap = new Map<string, string | undefined>()
+  let commits: string[] = []
+
+  if (input.staged) {
+    const r = await git(root, ["diff", "--cached", "--name-only"], signal)
+    for (const p of r.output.split("\n").map((s) => s.trim()).filter(Boolean)) fileMap.set(p, "staged")
+    commits = (await git(root, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
+  } else if (input.base) {
+    const verify = await git(root, ["rev-parse", "--verify", `${input.base}^{commit}`], signal)
+    if (verify.code !== 0) return { ok: false, error: `ref base tidak ditemukan: ${input.base}` }
+    const r = await git(root, ["diff", "--name-only", `${input.base}...HEAD`], signal)
+    for (const p of r.output.split("\n").map((s) => s.trim()).filter(Boolean)) fileMap.set(p, "committed")
+    commits = (await git(root, ["log", "--oneline", "-50", `${input.base}..HEAD`], signal)).output
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  } else {
+    const status = await git(root, ["status", "--porcelain=v1", "-uall"], signal)
+    for (const rawLine of status.output.split("\n")) {
+      if (!rawLine.trim()) continue
+      const code = rawLine.slice(0, 2).trim()
+      let p = rawLine.slice(3).trim()
+      if (p.includes(" -> ")) p = p.split(" -> ").pop()!.trim()
+      p = p.replace(/^"|"$/g, "")
+      if (p) fileMap.set(p, code || undefined)
+    }
+    commits = (await git(root, ["log", "--oneline", "-20"], signal)).output.split("\n").filter(Boolean)
+  }
+
+  const shortstatArgs = input.staged
+    ? ["diff", "--cached", "--shortstat"]
+    : input.base
+      ? ["diff", "--shortstat", `${input.base}...HEAD`]
+      : ["diff", "--shortstat", "HEAD"]
+  const ss = await git(root, shortstatArgs, signal)
+  const ins = ss.output.match(/(\d+) insertion/)?.[1]
+  const del = ss.output.match(/(\d+) deletion/)?.[1]
+
+  const allFiles = [...fileMap.entries()].map(([p, status]) => ({ path: p, status, areas: classifyAreas(p) }))
+  allFiles.sort((a, b) => a.path.localeCompare(b.path))
+  return {
+    ok: true,
+    mode,
+    files: allFiles.slice(0, 500),
+    commits: commits.slice(0, 50),
+    areas: [...new Set(allFiles.flatMap((f) => f.areas))].sort(),
+    stats: { insertions: ins ? Number(ins) : 0, deletions: del ? Number(del) : 0 },
+    truncated: allFiles.length > 500,
+  }
+}
+
+// --- pengumpulan file untuk scanner -------------------------------------------
+
+export interface CodeFile {
+  rel: string
+  content: string
+}
+
+const CODE_EXTS = new Set([
+  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
+  ".py", ".go", ".java", ".kt", ".kts", ".rs", ".rb", ".php", ".cs",
+  ".swift", ".c", ".h", ".cpp", ".hpp", ".scala", ".sh", ".bash",
+])
+
+export function collectCodeFiles(
+  root: string,
+  relPaths: string[],
+): { files: CodeFile[]; truncated: boolean } {
+  const files: CodeFile[] = []
+  let truncated = false
+  for (const rel of relPaths.slice(0, 500)) {
+    if (files.length >= 500) {
+      truncated = true
+      break
+    }
+    if (!CODE_EXTS.has(path.extname(rel).toLowerCase())) continue
+    const resolved = resolveInside(root, rel)
+    if (!resolved) continue
+    try {
+      const st = fs.statSync(resolved.abs)
+      if (!st.isFile() || st.size > 1_000_000) continue
+      files.push({ rel: resolved.rel, content: fs.readFileSync(resolved.abs, "utf8") })
+    } catch {}
+  }
+  return { files, truncated }
+}
+
+function makeLineIndex(content: string): (index: number) => number {
+  const starts = [0]
+  for (let i = 0; i < content.length; i++) if (content[i] === "\n") starts.push(i + 1)
+  return (index: number) => {
+    let lo = 0
+    let hi = starts.length - 1
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (starts[mid] <= index) lo = mid
+      else hi = mid - 1
+    }
+    return lo + 1
+  }
+}
+
+// --- scanner code --------------------------------------------------------------
+
+const CODE_PATTERNS: { type: string; severity: Finding["severity"]; regex: RegExp; message: string }[] = [
+  { type: "empty_catch", severity: "medium", regex: /catch\s*(?:\([^)]*\))?\s*\{\s*\}/g, message: "catch kosong — error ditelan tanpa jejak" },
+  { type: "swallowed_promise", severity: "medium", regex: /\.catch\(\s*\(\)\s*=>\s*(?:\{\s*\}|undefined|null|void 0)\s*\)/g, message: "promise error ditelan diam-diam (.catch kosong)" },
+  { type: "debug_statement", severity: "low", regex: /\bdebugger\b/g, message: "statement debugger tertinggal" },
+  { type: "unsafe_cast", severity: "medium", regex: /\bas\s+(any|unknown\s+as)\b/g, message: "type assertion paksa (as any / as unknown as) — validasi runtime-nya mana?" },
+  { type: "incomplete_marker", severity: "low", regex: /\b(TODO|FIXME|XXX|HACK)\b/g, message: "marker belum-selesai di code" },
+  { type: "suppression", severity: "low", regex: /\b(eslint-disable|nolint|@ts-ignore|@ts-expect-error|NOSONAR)\b/g, message: "suppresi linter/compiler — pastikan alasannya tercatat" },
+]
+
+export function scanCode(files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  for (const f of files) {
+    const lineAt = makeLineIndex(f.content)
+    for (const p of CODE_PATTERNS) {
+      for (const m of f.content.matchAll(p.regex)) {
+        findings.push({ file: f.rel, line: lineAt(m.index ?? 0), severity: p.severity, type: p.type, message: p.message })
+      }
+    }
+    if (!/(^|\/)(test|tests|__tests__|spec)(\/|$)/.test(f.rel)) {
+      f.content.split("\n").forEach((line, idx) => {
+        if (/console\.(log|debug)\(/.test(line) || /^\s*print\(/.test(line)) {
+          findings.push({ file: f.rel, line: idx + 1, severity: "low", type: "debug_leftover", message: "output debug tertinggal di code produksi" })
+        }
+      })
+    }
+  }
+  return findings
+}
+
+// --- scanner security ------------------------------------------------------------
+
+const SECURITY_LINE_PATTERNS: { type: string; severity: Finding["severity"]; regex: RegExp; message: string }[] = [
+  { type: "sql_injection_risk", severity: "high", regex: /\b(SELECT\b[^;\n]*\bFROM\b|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^;\n]*(["'`]\s*\+|\+\s*["'`]|\$\{)/i, message: "query SQL dibangun dengan konkatenasi/interpolasi — pakai parameter binding" },
+  { type: "command_injection_risk", severity: "high", regex: /\b(exec|execSync|system|popen|shell_exec|Runtime\.exec|os\.system)\s*\([^)]*(\+|`|\$\{)/, message: "perintah shell dibangun dari interpolasi — risiko command injection" },
+  { type: "weak_crypto", severity: "high", regex: /(createHash\s*\(\s*['"](md5|sha1)['"]|hashlib\.(md5|sha1)\s*\(|MessageDigest\.getInstance\(\s*["'](MD5|SHA-?1)["']|Cipher\.getInstance\(\s*["'][^"']*(DES|RC4|ECB))/i, message: "algoritma kripto lemah (MD5/SHA1/DES/RC4/ECB) terdeteksi" },
+  { type: "insecure_random", severity: "high", regex: /Math\.random\s*\(/, message: "Math.random terdeteksi — periksa apakah dipakai untuk token/ID sensitif (pakai crypto random)" },
+  { type: "tls_verify_disabled", severity: "high", regex: /(verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|verify\s*:\s*false)/i, message: "verifikasi TLS dimatikan — koneksi bisa diintip/dipalsukan" },
+  { type: "cors_wildcard", severity: "medium", regex: /(Access-Control-Allow-Origin["']?\s*[:=,]\s*["'`]\*|allowedOrigins\s*[:=]\s*(\[\s*["'`]\*|["'`]\*))/i, message: "CORS wildcard — pastikan origin memang boleh semua" },
+  { type: "unsafe_deserialization", severity: "high", regex: /(pickle\.loads?|marshal\.loads?|yaml\.load\s*\((?![^)]*SafeLoader)|ObjectInputStream|unserialize\s*\()/i, message: "deserialisasi data tak tepercaya tanpa validasi skema" },
+  { type: "ssrf_risk", severity: "medium", regex: /\b(fetch|axios\.(get|post|request)|requests\.(get|post|request)|http\.get)\s*\([^)]*\b(req\.|request\.|input|params|query\.|body\.)\b/i, message: "request HTTP ke URL dari input pengguna — validasi allowlist host seperti policy myhttp/ai" },
+  { type: "path_traversal_risk", severity: "medium", regex: /\b(path\.join|filepath\.Join|os\.path\.join)\s*\([^)]*\b(req\.|request\.|input|params)\b/i, message: "path dibangun dari input pengguna — pastikan hasil join tetap di dalam direktori tujuan" },
+]
+
+export function scanSecurity(files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  for (const f of files) {
+    f.content.split("\n").forEach((line, idx) => {
+      for (const p of SECURITY_LINE_PATTERNS) {
+        if (!p.regex.test(line)) continue
+        if (p.type === "insecure_random" && !/(token|password|secret|session|otp|code|key)/i.test(line)) continue
+        findings.push({ file: f.rel, line: idx + 1, severity: p.severity, type: p.type, message: p.message })
+      }
+    })
+  }
+  return findings
+}
+
+// --- scanner performance -----------------------------------------------------------
+
+interface LoopBlock {
+  start: number
+  end: number
+}
+
+function findLoopBlocks(content: string): LoopBlock[] {
+  const blocks: LoopBlock[] = []
+  const re = /\b(for\b|while\b|forEach\s*\(|\.map\s*\()/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(content)) !== null) {
+    const braceAt = content.indexOf("{", m.index)
+    if (braceAt < 0 || braceAt - m.index > 300) continue
+    let depth = 0
+    let quote = ""
+    for (let i = braceAt; i < content.length; i++) {
+      const c = content[i]
+      if (quote) {
+        if (c === "\\") i++
+        else if (c === quote) quote = ""
+        continue
+      }
+      if (c === '"' || c === "'" || c === "`") quote = c
+      else if (c === "{") depth++
+      else if (c === "}") {
+        depth--
+        if (depth === 0) {
+          blocks.push({ start: m.index, end: i + 1 })
+          break
+        }
+      }
+    }
+  }
+  return blocks
+}
+
+export function scanPerformance(files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  for (const f of files) {
+    const lineAt = makeLineIndex(f.content)
+    const lines = f.content.split("\n")
+    lines.forEach((line, idx) => {
+      if (/\bSELECT\s+\*/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "medium", type: "select_star", message: "SELECT * — sebutkan kolom yang benar-benar dibutuhkan" })
+      }
+      if (/\bSELECT\b[^;\n]*\bFROM\b/i.test(line) && !/\bLIMIT\b/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "low", type: "query_without_limit", message: "query tanpa LIMIT/paginasi terlihat di baris ini" })
+      }
+      if (/\b(fs\.\w+Sync|execSync|time\.sleep|Thread\.sleep|sleep_for)\s*\(/.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "low", type: "blocking_sync_call", message: "panggilan sinkron pemblokir terdeteksi — periksa apakah di jalur panas/async" })
+      }
+    })
+
+    const blocks = findLoopBlocks(f.content)
+    for (const b of blocks) {
+      const body = f.content.slice(b.start, b.end)
+      if (/\.(query|findMany|findUnique|findFirst|fetch|request|execute)\s*\(|\bSELECT\b[^;]*\bFROM\b/i.test(body)) {
+        findings.push({ file: f.rel, line: lineAt(b.start), severity: "high", type: "n_plus_one_risk", message: "panggilan DB/jaringan di dalam loop — curiga N+1, pertimbangkan batch/join/prefetch" })
+      }
+      if (/new\s+(Map|Set|Array|List|HashMap|HashSet)\s*\(/.test(body)) {
+        findings.push({ file: f.rel, line: lineAt(b.start), severity: "low", type: "allocation_in_loop", message: "alokasi koleksi baru di dalam loop — cek apakah bisa dipindah keluar" })
+      }
+      if (/\b(fs\.\w+Sync|execSync|time\.sleep|Thread\.sleep)\s*\(/.test(body)) {
+        findings.push({ file: f.rel, line: lineAt(b.start), severity: "medium", type: "blocking_in_loop", message: "panggilan pemblokir di dalam loop" })
+      }
+    }
+    const starts = blocks.map((b) => b.start).sort((x, y) => x - y)
+    for (let i = 1; i < starts.length; i++) {
+      for (let j = 0; j < starts.length; j++) {
+        if (i === j) continue
+        const outer = blocks.find((b) => b.start === starts[j])!
+        if (starts[i] > outer.start && starts[i] < outer.end) {
+          findings.push({ file: f.rel, line: lineAt(starts[i]), severity: "medium", type: "nested_loop", message: "loop bersarang — pastikan kompleksitasnya memang perlu" })
+          break
+        }
+      }
+    }
+  }
+  return findings
+}
+
+// --- style: AGENTS.md + naming + formatter proyek ----------------------------------
+
+export function extractAgentsRules(root: string): string[] {
+  let text = ""
+  try {
+    text = fs.readFileSync(path.join(root, "AGENTS.md"), "utf8")
+  } catch {
+    return []
+  }
+  const rules: string[] = []
+  for (const raw of text.split("\n")) {
+    const line = raw.trim().replace(/^[-*]\s*/, "").replace(/^#+\s*/, "")
+    if (!line || line.length < 12) continue
+    if (/(nama|naming|format|konvensi|convention|gaya|style|error|komentar|comment)/i.test(line)) {
+      rules.push(line.slice(0, 160))
+      if (rules.length >= 20) break
+    }
+  }
+  return rules
+}
+
+function classifyName(name: string): "snake" | "camel" | "pascal" | "kebab" | "other" {
+  if (name.includes("-")) return "kebab"
+  if (/^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(name)) return "snake"
+  if (/^[A-Z]/.test(name) && !name.includes("_")) return "pascal"
+  if (/^[a-z]/.test(name) && !name.includes("_")) return "camel"
+  return "other"
+}
+
+function extractFunctionNames(rel: string, content: string): { name: string; line: number }[] {
+  const ext = path.extname(rel).toLowerCase()
+  const out: { name: string; line: number }[] = []
+  const lines = content.split("\n")
+  const pushMatches = (re: RegExp, lineIdx: number) => {
+    for (const m of lines[lineIdx].matchAll(re)) out.push({ name: m[1], line: lineIdx + 1 })
+  }
+  lines.forEach((line, idx) => {
+    if (ext === ".py") pushMatches(/^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/g, idx)
+    else if (ext === ".go") pushMatches(/^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/g, idx)
+    else if (ext === ".rs") pushMatches(/\bfn\s+([A-Za-z_]\w*)\s*\(/g, idx)
+    else if ([".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"].includes(ext)) {
+      pushMatches(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(/g, idx)
+      pushMatches(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(/g, idx)
+    }
+  })
+  return out.filter((n) => !n.name.startsWith("__"))
+}
+
+export function scanNaming(files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  const byLang = new Map<string, { name: string; line: number; file: string }[]>()
+  for (const f of files) {
+    const ext = path.extname(f.rel).toLowerCase()
+    const lang = ext === ".py" ? "python" : ext === ".go" ? "go" : ext === ".rs" ? "rust" : "js"
+    for (const n of extractFunctionNames(f.rel, f.content)) {
+      if (!byLang.has(lang)) byLang.set(lang, [])
+      byLang.get(lang)!.push({ ...n, file: f.rel })
+      if (classifyName(n.name) === "kebab") {
+        findings.push({ file: f.rel, line: n.line, severity: "low", type: "invalid_name", message: `nama fungsi ${n.name} mengandung '-'` })
+      }
+    }
+  }
+  for (const [lang, names] of byLang) {
+    const counts = new Map<string, number>()
+    for (const n of names) {
+      const c = classifyName(n.name)
+      if (c === "snake" || c === "camel" || c === "pascal") counts.set(c, (counts.get(c) ?? 0) + 1)
+    }
+    const total = [...counts.values()].reduce((a, b) => a + b, 0)
+    if (total < 5) continue
+    const dominant = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]
+    if (!dominant || dominant[1] / total < 0.7) continue
+    for (const n of names) {
+      const c = classifyName(n.name)
+      if ((c === "snake" || c === "camel" || c === "pascal") && c !== dominant[0]) {
+        findings.push({
+          file: n.file,
+          line: n.line,
+          severity: "low",
+          type: "naming_inconsistent",
+          message: `nama ${n.name} bergaya ${c}, dominan ${lang} di proyek ini ${dominant[0]}`,
+        })
+      }
+    }
+  }
+  return findings
+}
+
+function detectManager(root: string): string {
+  const has = (n: string) => fs.existsSync(path.join(root, n))
+  return has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lock") || has("bun.lockb") ? "bun" : "npm"
+}
+
+export async function runFormatters(
+  root: string,
+  signal?: AbortSignal,
+): Promise<{ findings: Finding[]; formattersRun: string[] }> {
+  const findings: Finding[] = []
+  const formattersRun: string[] = []
+
+  if (fs.existsSync(path.join(root, "go.mod"))) {
+    const fmt = await runCapture({ program: "gofmt", args: ["-l", "."], cwd: root, timeoutMs: 60000, signal })
+    if (!fmt.spawnError && fmt.code === 0) {
+      formattersRun.push("gofmt -l")
+      for (const f of fmt.output.split("\n").map((s) => s.trim()).filter(Boolean)) {
+        findings.push({ file: f, line: 1, severity: "low", type: "format", message: "belum diformat gofmt" })
+      }
+    }
+    const vet = await runCapture({ program: "go", args: ["vet", "./..."], cwd: root, timeoutMs: 120000, signal })
+    if (!vet.spawnError && vet.output) {
+      formattersRun.push("go vet")
+      for (const raw of vet.output.split("\n")) {
+        const m = raw.trim().match(/^(.+?):(\d+)(?::(\d+))?:\s*(.*)$/)
+        if (m) {
+          findings.push({ file: toPosix(path.relative(root, path.resolve(root, m[1]))), line: Number(m[2]), severity: "medium", type: "vet", message: m[4] ? m[4].slice(0, 160) : "go vet" })
+        }
+      }
+    }
+  }
+
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"))
+    const lint = pkg?.scripts?.lint
+    if (typeof lint === "string" && lint.trim()) {
+      const manager = detectManager(root)
+      const r = await runCapture({ program: manager, args: ["run", "lint"], cwd: root, timeoutMs: 120000, signal })
+      if (!r.spawnError && r.output) {
+        formattersRun.push(`${manager} run lint`)
+        for (const raw of r.output.split("\n")) {
+          const m = raw.trim().match(/^(.+?\.(?:js|mjs|cjs|ts|tsx|jsx|vue)):(\d+)(?::(\d+))?\s*:?\s*(.*)$/)
+          if (m) {
+            findings.push({ file: m[1], line: Number(m[2]), severity: "low", type: "lint", message: (m[4] || "lint").slice(0, 160) })
+          }
+        }
+      }
+    }
+  } catch {}
+
+  return { findings, formattersRun }
+}

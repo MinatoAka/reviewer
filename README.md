@@ -1,0 +1,83 @@
+# Reviewer — OpenCode Reviewer Tools
+
+[![CI](https://github.com/MinatoAka/reviewer/actions/workflows/ci.yml/badge.svg)](https://github.com/MinatoAka/reviewer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/MinatoAka/reviewer)](LICENSE)
+[![Version](https://img.shields.io/badge/dynamic/json?label=version&prefix=v&query=%24.version&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Freviewer%2Fmain%2Fpackage.json)](package.json)
+[![OpenCode Plugin](https://img.shields.io/badge/OpenCode-plugin%20server-blueviolet)](https://opencode.ai/docs/build/plugins)
+[![Node.js](https://img.shields.io/badge/dynamic/json?label=node&color=brightgreen&query=%24.engines.node&url=https%3A%2F%2Fraw.githubusercontent.com%2FMinatoAka%2Freviewer%2Fmain%2Fpackage.json)](package.json)
+![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
+[![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
+
+Plugin server OpenCode (V2) untuk pemeriksaan **sebelum rilis**: tentukan
+scope diff dan area risikonya, pindai code/security/performance/style pada
+perubahan itu, lalu gabungkan temuannya menjadi laporan gerbang.
+Builder membuat, writer menulis, deployer merilis — reviewer yang
+mengecek semuanya sebelum berangkat.
+
+## On/off otomatis
+
+Tool `reviewer_*` **tersembunyi secara default** — hook `context`
+mencabutnya dari request model selama sesi tidak dalam mode review,
+jadi beban skemanya nol saat coding biasa. Tool muncul otomatis begitu
+niat review terdeteksi dari pesanmu (*review, audit, periksa kode,
+sebelum rilis*, dst.), tetap menempel per sesi, dan bisa dipaksa atau
+dimatikan kapan pun dengan slash command **`/review-on`** /
+**`/review-off`**. Opsi config `forceOn: true` membuatnya selalu tampil
+di proyek tertentu; `enabled: false` mematikannya total.
+
+## Fitur
+
+| Tool | Fungsi singkat |
+|---|---|
+| `reviewer_scope` | Scope review: file berubah (worktree/staged/base-ref/path), commit, statistik diff, klasifikasi area risiko (auth, payment, database, concurrency, network, ui, config). |
+| `reviewer_code` | Pola soal kualitas code: catch kosong, promise ditelan, cast paksa, debug tertinggal, marker TODO, supresi linter. |
+| `reviewer_security` | Pola keamanan code biasa: injeksi SQL/command, kripto lemah, TLS verify off, CORS wildcard, deserialisasi tak aman, SSRF & traversal shapes. (Secrets ter-hardcode tetap domain `builder_audit_secrets`.) |
+| `reviewer_performance` | Hotspot: query/fetch di dalam loop (curiga N+1), `SELECT *`, query tanpa LIMIT, blocking sync call, nested loop, alokasi di loop. |
+| `reviewer_style` | Jalankan formatter/linter proyek (`gofmt`, `go vet`, script `lint`) dan parse hasilnya, ekstrak aturan AGENTS.md, cek konsistensi nama fungsi. |
+| `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
+
+Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
+dan digabung oleh `reviewer_report` — model tidak perlu mengingat
+temuan antar-panggilan.
+
+## Struktur
+
+```
+reviewer/
+├── .github/workflows/ci.yml   CI: test + typecheck
+├── docs/                      Dokumentasi lengkap (lihat bawah)
+├── src/
+│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 6 tool
+│   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
+│   └── store.ts               Penyimpanan temuan .reviewer/findings.json
+├── test/reviewer.test.ts      15 test (pure logic + wiring + hook + git fixture)
+├── install.sh                 Installer curl | sh
+├── package.json
+└── README.md                  File ini
+```
+
+## Instalasi
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/reviewer/main/install.sh | sh
+```
+
+Installer men-clone ke `~/.config/opencode/plugins/reviewer` (otomatis
+ditemukan OpenCode, tanpa `npm install`), lalu verifikasi dengan
+`opencode plugin list` → harus ada baris `reviewer`. Ingat: tool-nya
+sengaja tersembunyi sampai mode review aktif — ketik `/review-on` di
+sesi untuk memunculkannya paksa, atau langsung minta "review perubahan
+ini". Detail konfigurasi ada di
+[docs/panduan-penggunaan.md](docs/panduan-penggunaan.md).
+
+## Dokumentasi
+
+Detail lengkap ada di folder [`docs/`](docs/) — README ini sengaja hanya
+ringkasan. Isinya:
+
+- [Panduan Penggunaan](docs/panduan-penggunaan.md) — mode on/off otomatis, detail tiap tool, contoh input/output, workflow, konfigurasi
+- [Arsitektur](docs/arsitektur.md) — peta modul, mekanisme hook context, heuristik scanner, batasan
+- [Troubleshooting](docs/troubleshooting.md) — gejala umum dan perbaikan
+- [Hasil Test & Verifikasi](docs/hasil-test.md) — bukti test dan smoke test
+
+Lisensi: MIT ([LICENSE](LICENSE)).

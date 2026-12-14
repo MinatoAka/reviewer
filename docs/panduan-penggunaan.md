@@ -1,0 +1,165 @@
+# Panduan Penggunaan Reviewer Tools
+
+Dokumentasi lengkap plugin **reviewer** untuk OpenCode. Ringkasannya ada
+di [README.md](../README.md).
+
+## Mode on/off otomatis
+
+Ini ciri khas plugin ini — **tool-nya tidak selalu tampil**:
+
+- Plugin termuat seperti biasa, tetapi hook `context` mencabut semua
+  tool `reviewer_*` dari request model selama sesi belum dalam mode
+  review. Nol beban token skema saat coding biasa.
+- **Otomatis menyala** begitu pesan user terakhir mengandung niat
+  review: *review, audit, periksa, teliti, cek kode/perubahan,
+  sebelum rilis, pre-release, code review*. Status aktif menempel per
+  sesi (persist di storage plugin), jadi turn lanjutan dalam sesi
+  review yang sama tetap dapat tool-nya.
+- **Manual**: slash command `/review-on` menyalakan paksa sesi ini,
+  `/review-off` mematikannya. Keduanya selalu terdaftar selama plugin
+  aktif.
+- **Config**: `forceOn: true` membuat tool selalu tampil (mis. di
+  config proyek yang memang khusus untuk review), dan `enabled: false`
+  mematikan plugin total. Default: `enabled: true`, `forceOn: false`.
+
+Setelah menyalakan (deteksi/command), perubahan berlaku mulai request
+berikutnya dalam sesi yang sama. Deteksi keyword bisa luput untuk
+phrasing baru — `/review-on` adalah override yang selalu bekerja.
+
+## Tool
+
+Semua scanner menerima `{files?, dir?}`: `files` eksplisit menang;
+`dir` memindai direktori itu; tanpa keduanya, scope-nya file berubah
+pada working tree (hasil `reviewer_scope` mode worktree). Temuan tiap
+kategori tersimpan ke `.reviewer/findings.json` dan digabung
+`reviewer_report`. Balasan tool dibatasi 50 temuan (dengan `total`
+dan `truncated` bila lebih).
+
+### `reviewer_scope` `{base?, staged?, path?}`
+
+Menentukan cakupan review:
+
+- default: working tree vs HEAD (`git status -uall` + diff stat),
+- `staged: true`: hanya perubahan ter-index,
+- `base: <ref>`: `base...HEAD` beserta commit log-nya,
+- `path`: satu file/direktori eksplisit (tanpa git).
+
+Output: daftar file (maks. 500, `truncated` bila lebih), commit
+(maks. 50), statistik insertions/deletions, dan `areas` — klasifikasi
+risiko per file berdasarkan path/nama: `auth`, `payment`, `database`,
+`concurrency`, `network`, `config`, `ui`, `tests`, atau `general`.
+Area risiko inilah yang memberi tahu model (dan kamu) bagian mana
+yang pantas dibaca paling teliti.
+
+### `reviewer_code` — pola soal kualitas code
+
+Pola deterministik per file (bukan penilaian logika — itu tugas model
+yang membaca paket konteksnya):
+
+- `empty_catch` — `catch {}` / catch berbadan kosong.
+- `swallowed_promise` — `.catch(() => {})` dan kawanannya.
+- `unsafe_cast` — `as any` / `as unknown as`.
+- `debug_statement` — `debugger` tertinggal.
+- `debug_leftover` — `console.log`/`print` di code non-test.
+- `incomplete_marker` — TODO/FIXME/XXX/HACK.
+- `suppression` — `eslint-disable`, `nolint`, `@ts-ignore`, dll.
+
+### `reviewer_security` — pola keamanan code biasa
+
+Lebih dalam dari `builder_audit_secrets` (yang khusus secret
+ter-hardcode dan tetap domainnya sendiri):
+
+- `sql_injection_risk` — query dibangun dengan konkatenasi/interpolasi.
+- `command_injection_risk` — eksekusi shell dari interpolasi.
+- `weak_crypto` — MD5/SHA1/DES/RC4/ECB untuk data apa pun.
+- `insecure_random` — `Math.random` pada baris bertema token/password/sesi.
+- `tls_verify_disabled` — `verify=False`, `rejectUnauthorized: false`,
+  `InsecureSkipVerify: true`.
+- `cors_wildcard` — Allow-Origin `*`.
+- `unsafe_deserialization` — pickle/marshal/yaml.load tak aman/
+  ObjectInputStream/unserialize.
+- `ssrf_risk` / `path_traversal_risk` — fetch/path-join dari input
+  pengguna tanpa allowlist yang terlihat.
+
+Ini heuristik baris — berguna sebagai daftar periksa, bukan audit
+keamanan formal (SAST sungguhan tetap alat seperti CodeQL/Semgrep).
+
+### `reviewer_performance` — hotspot
+
+- `n_plus_one_risk` — panggilan DB/jaringan (`query`, `fetch`,
+  `findMany`, SQL) di dalam badan loop yang terdeteksi.
+- `select_star`, `query_without_limit` — SQL tanpa paginasi.
+- `blocking_in_loop` / `blocking_sync_call` — `readFileSync`,
+  `execSync`, sleep sinkron.
+- `nested_loop` — loop di dalam loop.
+- `allocation_in_loop` — koleksi baru dialokasikan di badan loop.
+
+Ukuran bundle dan waktu load halaman **bukan** domain sini — itu
+`builder_audit_performance`.
+
+### `reviewer_style`
+
+Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:
+
+1. **Formatter/linter proyek dijalankan apa adanya**: `gofmt -l .`
+   dan `go vet ./...` bila ada `go.mod`; script `lint` dari
+   `package.json` (npm/pnpm/yarn/bun sesuai lockfile) bila ada.
+   Outputnya diparse menjadi temuan terstruktur — tidak ada linter
+   baru yang ditanam plugin.
+2. **Aturan AGENTS.md diekstrak** dari root proyek (baris-baris
+   bertema naming/format/konvensi/error/komentar) dan dikembalikan
+   sebagai `rules` — bahan penilaian model, bukan aturan yang
+   dikarang plugin.
+3. **Konsistensi nama fungsi**: diekstrak per bahasa (JS/TS, Python,
+   Go, Rust), dikelompokkan gayanya (snake/camel/Pascal), dan yang
+   menyimpang dari gaya dominan ≥70% pada bahasanya ditandai
+   `naming_inconsistent`. Nama ber-tanda `-` selalu ditandai.
+
+### `reviewer_report` `{}`
+
+Menggabungkan temuan tersimpan dari keempat scanner menjadi satu
+laporan: `gate` adalah `fail` bila ada satu pun severity `high`,
+selain itu `pass`; `counts` (high/medium/low/total) dan daftar temuan
+terurut severity lalu file:line (maks. 100). Belum ada temuan
+tersimpan sama sekali → `ok:false` + penjelasan menjalankan scanner
+dulu. Hasil report inilah yang layak dibaca sebelum
+`deployer_check_release`.
+
+## Workflow yang disarankan
+
+1. Minta review dengan kata kunci (atau `/review-on`) — tool muncul.
+2. `reviewer_scope` — putuskan base/path-nya; baca `areas`-nya.
+3. Jalankan `reviewer_code`, `reviewer_security`,
+   `reviewer_performance`, `reviewer_style` pada scope yang sama.
+4. Model membaca file-file berisiko (packet-nya dari scope) dan
+   menilai logika/edge case-nya — bagian yang memang tidak bisa
+   dilakukan regex; temuan manualnya bisa dibantu dicatat lewat
+   kategori scanner yang relevan bila ingin masuk laporan.
+5. `reviewer_report` — gerbangnya: `fail` berarti bereskan dulu
+   severity high sebelum lanjut ke deployer.
+6. `/review-off` bila sesi lanjut ke coding biasa.
+
+## Konfigurasi
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    { "package": "/home/kamu/reviewer", "options": { "enabled": true, "forceOn": false } }
+  ]
+}
+```
+
+| Opsi | Default | Keterangan |
+|---|---|---|
+| `enabled` | `true` | `false` = plugin tidak mendaftar apa pun (master switch) |
+| `forceOn` | `false` | `true` = tool selalu tampil tanpa deteksi niat (pastikan di config proyek review khusus) |
+
+Atau pakai installer (folder plugins global terdeteksi otomatis):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MinatoAka/reviewer/main/install.sh | sh
+```
+
+Folder `.reviewer/` berisi temuan tersimpan — tambahkan ke
+`.gitignore` proyekmu bila tidak mau ikut ter-commit.
