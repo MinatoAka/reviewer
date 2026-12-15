@@ -100,7 +100,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("delapan tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("sepuluh tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -108,8 +108,10 @@ describe("wiring + auto on/off (context hook)", () => {
       [...defs.keys()].sort(),
       [
         "reviewer_code",
+        "reviewer_outline",
         "reviewer_performance",
         "reviewer_record",
+        "reviewer_refs",
         "reviewer_report",
         "reviewer_scope",
         "reviewer_security",
@@ -739,5 +741,115 @@ describe("git index.lock sadar (ronde 2 #6)", () => {
     assert.equal(findGitIndexLock(root), undefined)
     const detected = await detectRepoRoot(root)
     assert.ok(!("error" in detected), JSON.stringify(detected))
+  })
+})
+
+describe("code outline + refs (ronde 5)", () => {
+  function navFixture(): string {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "internal/app"), { recursive: true })
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/nav\n\ngo 1.22\n")
+    fs.writeFileSync(
+      path.join(root, "internal/app/app.go"),
+      [
+        "package app",
+        "",
+        "type Service struct{ n int }",
+        "",
+        "type Pair[T any] struct{ A, B T }",
+        "",
+        "func (s *Service) HitungTotal(x int) int {",
+        "\treturn s.n + x",
+        "}",
+        "",
+        "func свободной(x int) int { return x }".replace("свободной", "Bebas"),
+        "",
+        "func Map[T any](xs []T, f func(T) T) []T {",
+        "\tout := make([]T, len(xs))",
+        "\tfor i, v := range xs {",
+        "\t\tout[i] = f(v)",
+        "\t}",
+        "\treturn out",
+        "}",
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(
+      path.join(root, "internal/app/app_test.go"),
+      [
+        "package app",
+        "",
+        "func TestHitung(t *testing.T) {",
+        "\ts := &Service{n: 2}",
+        "\tif got := s.HitungTotal(3); got != 5 {",
+        "\t\tt.Fatalf(\"got %v\", got)",
+        "\t}",
+        "}",
+        "",
+        "import \"testing\"",
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(
+      path.join(root, "main.go"),
+      [
+        "package main",
+        "",
+        'import "example.com/nav/internal/app"',
+        "",
+        "func main() {",
+        "\ts := &app.Service{}",
+        "\t_ = s.HitungTotal(1)",
+        "\t_ = app.Map[ int ](nil, nil)",
+        "}",
+        "",
+      ].join("\n"),
+    )
+    return root
+  }
+
+  test("outline Go: func/method/generics/type dengan rentang baris", async () => {
+    const root = navFixture()
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_outline", { path: "internal/app/app.go" })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    const byName = new Map<string, any>(out.declarations.map((d: any) => [d.name, d]))
+    assert.equal(byName.get("HitungTotal")?.kind, "method")
+    assert.equal(byName.get("HitungTotal")?.line, 7)
+    assert.ok((byName.get("HitungTotal")?.end_line ?? 0) >= 9)
+    assert.match(byName.get("HitungTotal")?.signature ?? "", /func \(s \*Service\) HitungTotal/)
+    assert.equal(byName.get("Service")?.kind, "type struct")
+    assert.equal(byName.get("Pair")?.kind, "type struct")
+    assert.equal(byName.get("Map")?.kind, "func")
+    assert.match(byName.get("Map")?.signature ?? "", /\[T any\]/)
+    // Ringkas: outline jauh lebih kecil dari file aslinya.
+    assert.ok(JSON.stringify(out.declarations).length < 1200)
+  })
+
+  test("refs: definisi, pemakaian selector, dan test terklasifikasi; file tunggal juga jalan", async () => {
+    const root = navFixture()
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_refs", { symbol: "HitungTotal" })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.ok(out.occurrences.length >= 3, JSON.stringify(out.occurrences))
+    assert.ok(out.occurrences.some((o: any) => o.kind === "definition" && o.file === "internal/app/app.go"))
+    assert.ok(out.occurrences.some((o: any) => o.kind === "test" && o.file.endsWith("app_test.go")))
+    assert.ok(out.occurrences.some((o: any) => o.kind === "reference" && o.file === "main.go"))
+
+    const one = await call("reviewer_refs", { symbol: "HitungTotal", path: "main.go" })
+    assert.equal(one.ok, true, JSON.stringify(one))
+    assert.ok(one.occurrences.every((o: any) => o.file === "main.go"))
+    assert.ok(one.occurrences.length >= 1)
+
+    const noTests = await call("reviewer_refs", { symbol: "HitungTotal", includeTests: false })
+    assert.ok(!noTests.occurrences.some((o: any) => o.kind === "test"))
+  })
+
+  test("refs qualified pkg.Symbol menemukan selector", async () => {
+    const root = navFixture()
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_refs", { symbol: "app.Service" })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.ok(out.occurrences.some((o: any) => o.file === "main.go"), JSON.stringify(out.occurrences))
   })
 })

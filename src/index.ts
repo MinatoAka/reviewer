@@ -3,6 +3,8 @@ import * as fs from "node:fs"
 import {
   collectCodeFiles,
   compareVariants,
+  findSymbolReferences,
+  outlineCode,
   extractAgentsRules,
   resolveFindingsRoot,
   resolveInside,
@@ -341,6 +343,60 @@ function buildTools(state: State) {
     })
   }
 
+  const outline = async (input: any) => {
+    const p = typeof input?.path === "string" ? input.path.trim() : ""
+    if (!p) return jsonResult({ ok: false, path: "", declarations: [], error: "path wajib diisi (file relatif di dalam proyek)" })
+    const resolved = resolveInside(root, p)
+    if (!resolved) return jsonResult({ ok: false, path: p, declarations: [], error: `path di luar proyek atau tidak valid: ${p}` })
+    let text: string
+    try {
+      const st = fs.statSync(resolved.abs)
+      if (!st.isFile()) return jsonResult({ ok: false, path: resolved.rel, declarations: [], error: `bukan file: ${resolved.rel}` })
+      if (st.size > 2_000_000) return jsonResult({ ok: false, path: resolved.rel, declarations: [], error: "file terlalu besar untuk outline (>2 MB)" })
+      text = fs.readFileSync(resolved.abs, "utf8")
+    } catch (err) {
+      return jsonResult({ ok: false, path: resolved.rel, declarations: [], error: `tidak bisa membaca file: ${(err as Error).message}` })
+    }
+    const declarations = outlineCode(text, resolved.rel)
+    return jsonResult({
+      ok: true,
+      path: resolved.rel,
+      lines: text.split("\n").length,
+      declarations,
+      ...(declarations.length >= 200 ? { truncated: true } : {}),
+    })
+  }
+
+  const refs = async (input: any) => {
+    const symbol = typeof input?.symbol === "string" ? input.symbol.trim() : ""
+    if (!/^[A-Za-z_][\w]*(\.[A-Za-z_][\w]*)?$/.test(symbol)) {
+      return jsonResult({ ok: false, symbol, occurrences: [], error: "symbol wajib identifier sederhana atau qualified (mis. HitungTotal atau pkg.HitungTotal)" })
+    }
+    const scopeInput = typeof input?.path === "string" && input.path.trim() ? input.path.trim() : "."
+    let scopeAbs = root
+    let scopeRel = "."
+    if (scopeInput !== ".") {
+      const resolved = resolveInside(root, scopeInput)
+      if (!resolved) return jsonResult({ ok: false, symbol, occurrences: [], error: `path di luar proyek atau tidak valid: ${scopeInput}` })
+      try {
+        fs.statSync(resolved.abs)
+      } catch {
+        return jsonResult({ ok: false, symbol, occurrences: [], error: `tidak ditemukan: ${scopeInput}` })
+      }
+      scopeAbs = resolved.abs
+      scopeRel = resolved.rel
+    }
+    const result = findSymbolReferences(scopeAbs, root, symbol, input?.includeTests !== false)
+    return jsonResult({
+      ok: true,
+      symbol,
+      scope: scopeRel,
+      files_scanned: result.files_scanned,
+      occurrences: result.occurrences,
+      ...(result.truncated ? { truncated: true } : {}),
+    })
+  }
+
   const report = async (input: any, ctx: any) => {
     const target = await findingsRootFor(input, ctx)
     if ("error" in target) {
@@ -381,7 +437,7 @@ function buildTools(state: State) {
     })
   }
 
-  return { scope, code, security, performance, style, report, record, variants }
+  return { scope, code, security, performance, style, report, record, variants, outline, refs }
 }
 
 export default Plugin.define({
@@ -696,6 +752,63 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.variants,
+      })
+      editor.add({
+        name: "outline",
+        description:
+          "Compact outline of one source file: declarations with signatures and line ranges (Go funcs/methods/generics and types parsed properly; Python and mainstream JS/TS patterns). Read this instead of dumping hundreds of lines into context.",
+        input: {
+          type: "object",
+          properties: { path: { type: "string", description: "File path inside the project" } },
+          required: ["path"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            path: { type: "string" },
+            lines: { type: "number" },
+            declarations: { type: "array", items: { type: "object", additionalProperties: true } },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.outline,
+      })
+      editor.add({
+        name: "refs",
+        description:
+          "All definitions and usages of a symbol across a file or project (tests included by default), grouped as file:line occurrences classified definition/reference/test/import. Selector-aware for Go (pkg.Symbol and method calls count).",
+        input: {
+          type: "object",
+          properties: {
+            symbol: { type: "string", description: "Identifier or qualified name, e.g. HitungTotal or pkg.HitungTotal" },
+            path: { type: "string", description: "File or directory scope inside the project (default: project root)" },
+            includeTests: { type: "boolean", description: "Include test files (default true)" },
+          },
+          required: ["symbol"],
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            symbol: { type: "string" },
+            scope: { type: "string" },
+            files_scanned: { type: "number" },
+            occurrences: { type: "array", items: { type: "object", additionalProperties: true } },
+            truncated: { type: "boolean" },
+            error: { type: "string" },
+          },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.refs,
       })
     })
   },

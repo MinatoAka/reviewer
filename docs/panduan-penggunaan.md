@@ -155,6 +155,26 @@ dan dikeluarkan dari laporan — sisanya adalah divergensi yang
 layak ditinjau: fitur hilang di tengah jalan atau bocor ke varian
 yang salah.
 
+### `reviewer_outline` `{path}` → `{ok, path, lines, declarations}`
+
+Outline ringkas satu file — deklarasi beserta tanda tangan dan
+rentang barisnya — sebagai pengganti membaca file ratusan baris ke
+konteks. Go diparse penuh: `func` dan method (termasuk receiver dan
+generics `[T any]`), `type struct/interface`, dan alias type, lengkap
+dengan baris akhir bloknya. Python via indentasi; JS/TS dkk. via pola
+deklarasi umum. Output dibatasi 200 deklarasi (`truncated` bila lebih).
+
+### `reviewer_refs` `{symbol, path?, includeTests?}` → `{ok, symbol, scope, files_scanned, occurrences}`
+
+Semua definisi dan pemakaian satu simbol dalam cakupan file/direktori
+(default: seluruh proyek), termasuk file test kecuali
+`includeTests: false`. Tiap kemunculan diklasifikasi
+`definition`/`reference`/`test`/`import` dan digabung menurut
+file:baris. Pencarian sadar selector Go — `pkg.Symbol` maupun
+`x.Method()` ikut terhitung, dan nama sederhana dipakai untuk
+mencocokkan definisi di outline, jadi tidak ada lagi grep pecahan
+nama yang meleset.
+
 ### `reviewer_report` `{}`
 
 Menggabungkan temuan tersimpan dari semua kategori (scanner +

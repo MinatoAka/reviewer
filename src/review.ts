@@ -363,6 +363,253 @@ export async function resolveFindingsRoot(
 // Nama alias sesuai istilah "shared root resolver" di catatan audit.
 export const resolveSharedRoot = resolveFindingsRoot
 
+export interface CodeDecl {
+  kind: string
+  name: string
+  signature: string
+  line: number
+  end_line: number
+}
+
+function braceBlockEnd(lines: string[], startIdx: number): number {
+  let depth = 0
+  let seenOpen = false
+  let inBlockComment = false
+  for (let i = startIdx; i < lines.length; i++) {
+    const line = lines[i]
+    let quote: string | undefined
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j]
+      const next = line[j + 1] ?? ""
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false
+          j++
+        }
+        continue
+      }
+      if (quote) {
+        if (ch === "\\") j++
+        else if (ch === quote) quote = undefined
+        continue
+      }
+      if (ch === "/" && next === "/") break
+      if (ch === "/" && next === "*") {
+        inBlockComment = true
+        j++
+        continue
+      }
+      if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch
+        continue
+      }
+      if (ch === "{") {
+        depth++
+        seenOpen = true
+      } else if (ch === "}") {
+        depth--
+        if (seenOpen && depth === 0) return i + 1
+      }
+    }
+  }
+  return lines.length
+}
+
+/**
+ * Outline satu file: deklarasi + tanda tangan + rentang baris.
+ * Go ditangani penuh (func termasuk receiver/generics, type
+ * struct/interface/alias); Python via indentasi; bahasa lain
+ * heuristik deklarasi umum. Cukup untuk navigasi tanpa membaca
+ * file ratusan baris ke konteks.
+ */
+export function outlineCode(text: string, rel: string): CodeDecl[] {
+  const ext = path.extname(rel).toLowerCase()
+  const lines = text.split("\n")
+  const decls: CodeDecl[] = []
+  const push = (d: CodeDecl) => {
+    if (decls.length < 200) decls.push({ ...d, signature: d.signature.replace(/\s+/g, " ").trim().slice(0, 240) })
+  }
+  if (ext === ".go") {
+    for (let i = 0; i < lines.length && decls.length < 200; i++) {
+      const line = lines[i]
+      const funcLike = line.match(/^\s*func\s+(?:\(([^)]*)\)\s*)?[A-Za-z_]\w*\s*(\[[^\]]*\])?\s*\(/)
+      if (funcLike) {
+        let joined = line
+        let braceIdx = line.includes("{") ? i : -1
+        for (let j = i + 1; braceIdx < 0 && j < Math.min(lines.length, i + 8); j++) {
+          joined += " " + lines[j].trim()
+          if (lines[j].includes("{")) braceIdx = j
+        }
+        const m = joined.match(/^\s*func\s+(?:\(([^)]*)\)\s*)?([A-Za-z_]\w*)\s*(\[[^\]]*\])?\s*\((.*)\)\s*(.*?)\s*(?:\{|$)/)
+        if (m) {
+          const receiver = m[1] ? `(${m[1].trim()}) ` : ""
+          const name = m[2]
+          push({
+            kind: receiver ? "method" : "func",
+            name,
+            signature: `func ${receiver}${name}${m[3] ?? ""}(${m[4].trim()}) ${m[5].trim()}`.trim(),
+            line: i + 1,
+            end_line: braceIdx >= 0 ? braceBlockEnd(lines, braceIdx) : i + 1,
+          })
+        }
+        continue
+      }
+      const typeBlock = line.match(/^\s*type\s+(\w+)\s*(\[[^\]]*\]\s*)?(struct|interface)\b/)
+      if (typeBlock) {
+        push({
+          kind: `type ${typeBlock[3]}`,
+          name: typeBlock[1],
+          signature: line.trim(),
+          line: i + 1,
+          end_line: line.includes("{") ? braceBlockEnd(lines, i) : i + 1,
+        })
+        continue
+      }
+      const typeAlias = line.match(/^\s*type\s+(\w+)\s*=/)
+      if (typeAlias) {
+        push({ kind: "type alias", name: typeAlias[1], signature: line.trim(), line: i + 1, end_line: i + 1 })
+      }
+    }
+    return decls
+  }
+  if (ext === ".py") {
+    for (let i = 0; i < lines.length && decls.length < 200; i++) {
+      const m = lines[i].match(/^(\s*)(?:async\s+)?def\s+(\w+)\s*\(/) || lines[i].match(/^(\s*)class\s+(\w+)/)
+      if (!m) continue
+      const indent = m[1].length
+      let end = lines.length
+      for (let j = i + 1; j < lines.length; j++) {
+        if (lines[j].trim() && (lines[j].match(/^\s*/)![0].length <= indent)) {
+          end = j
+          break
+        }
+      }
+      push({
+        kind: lines[i].includes("class ") && !lines[i].includes("def ") ? "class" : "func",
+        name: m[2],
+        signature: lines[i].trim(),
+        line: i + 1,
+        end_line: end,
+      })
+    }
+    return decls
+  }
+  for (let i = 0; i < lines.length && decls.length < 200; i++) {
+    const line = lines[i]
+    const m =
+      line.match(/^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/) ||
+      line.match(/^\s*(?:export\s+)?(class|interface|type|enum)\s+(\w+)/) ||
+      line.match(/^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=/)
+    if (!m) continue
+    const kind = m[2] && ["class", "interface", "type", "enum"].includes(m[2]) ? m[2] : "decl"
+    const name = m[2] && kind !== "decl" ? m[2] : m[1]
+    push({
+      kind,
+      name,
+      signature: line.trim(),
+      line: i + 1,
+      end_line: line.includes("{") ? braceBlockEnd(lines, i) : i + 1,
+    })
+  }
+  return decls
+}
+
+export interface RefOccurrence {
+  file: string
+  line: number
+  kind: "definition" | "reference" | "test" | "import"
+  text: string
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+/**
+ * Semua definisi/pemakaian satu simbol dalam cakupan (termasuk
+ * test bila diminta), dikelompokkan pemanggil per file:baris.
+ * Sadar selector Go (`pkg.Symbol`, `x.Method`) dan baris import;
+ * nama sederhana dipakai untuk mencocokkan definisi outline.
+ */
+export function findSymbolReferences(
+  scopeAbs: string,
+  displayRoot: string,
+  symbol: string,
+  includeTests = true,
+): { occurrences: RefOccurrence[]; truncated: boolean; files_scanned: number } {
+  const simpleName = symbol.includes(".") ? symbol.split(".").pop()! : symbol
+  const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(symbol)}(?![A-Za-z0-9_])`, "g")
+  const occurrences: RefOccurrence[] = []
+  let truncated = false
+  let filesScanned = 0
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 6 || truncated) return
+    let entries: fs.Dirent[]
+    let baseDir = dir
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      // Scope bisa satu file: proses file itu saja.
+      let st: fs.Stats
+      try {
+        st = fs.statSync(dir)
+      } catch {
+        return
+      }
+      if (!st.isFile()) return
+      entries = [{ name: path.basename(dir), isDirectory: () => false, isFile: () => true }] as unknown as fs.Dirent[]
+      baseDir = path.dirname(dir)
+    }
+    for (const e of entries) {
+      if (truncated) return
+      const abs = path.join(baseDir, e.name)
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(abs, depth + 1)
+        continue
+      }
+      if (!e.isFile() || !CODE_EXTS.has(path.extname(e.name).toLowerCase())) continue
+      const rel = path.relative(displayRoot, abs).split(path.sep).join("/")
+      const isTest = /(_test\.go$|\.(test|spec)\.[tj]sx?$|__tests__)/.test(rel)
+      if (isTest && !includeTests) continue
+      let text: string
+      try {
+        if (fs.statSync(abs).size > 1_000_000) continue
+        text = fs.readFileSync(abs, "utf8")
+      } catch {
+        continue
+      }
+      filesScanned++
+      const declLines = new Map<number, CodeDecl>()
+      for (const d of outlineCode(text, rel)) if (d.name === simpleName) declLines.set(d.line, d)
+      const lines = text.split("\n")
+      for (let i = 0; i < lines.length; i++) {
+        pattern.lastIndex = 0
+        const matches = lines[i].match(pattern)
+        if (!matches) continue
+        const lineNo = i + 1
+        const isDef = declLines.has(lineNo)
+        const isImport = /^\s*import\b/.test(lines[i]) || /^\s*['"]/.test(lines[i])
+        for (let k = 0; k < matches.length; k++) {
+          if (occurrences.length >= 500) {
+            truncated = true
+            return
+          }
+          occurrences.push({
+            file: rel,
+            line: lineNo,
+            kind: isTest ? "test" : isDef ? "definition" : isImport ? "import" : "reference",
+            text: lines[i].trim().slice(0, 220),
+          })
+          if (isDef) break
+        }
+      }
+    }
+  }
+  walk(scopeAbs, 0)
+  occurrences.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
+  return { occurrences, truncated, files_scanned: filesScanned }
+}
+
 export function classifyAreas(relPath: string): string[] {
   const p = relPath.toLowerCase()
   const areas: string[] = []

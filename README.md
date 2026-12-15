@@ -36,6 +36,8 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_style` | Jalankan formatter/linter proyek (`gofmt`, `go vet`, script `lint`) dan parse hasilnya, ekstrak aturan AGENTS.md, cek konsistensi nama fungsi. |
 | `reviewer_record` | Catat temuan manual/semantik (bug logika, edge case) ke store yang sama agar ikut ke gerbang report. |
 | `reviewer_variants` | Bandingkan dua varian proyek (mis. OSS vs premium): file, fungsi, dan dependensi yang hanya ada di satu sisi, dengan allowlist sisi. |
+| `reviewer_outline` | Outline ringkas satu file: deklarasi + tanda tangan + rentang baris (Go penuh termasuk generics/method), pengganti membaca file panjang ke konteks. |
+| `reviewer_refs` | Semua definisi/pemakaian satu simbol per file:baris (termasuk test), sadar selector Go dan baris import. |
 | `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
 
 Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
@@ -52,7 +54,7 @@ reviewer/
 │   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 6 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   └── store.ts               Penyimpanan temuan .reviewer/findings.json
-├── test/reviewer.test.ts      36 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock)
+├── test/reviewer.test.ts      39 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
