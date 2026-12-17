@@ -54,7 +54,7 @@ reviewer/
 │   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 6 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   └── store.ts               Penyimpanan temuan .reviewer/findings.json
-├── test/reviewer.test.ts      39 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs)
+├── test/reviewer.test.ts      40 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

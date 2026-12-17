@@ -416,6 +416,25 @@ describe("report gate", () => {
     assert.ok(report.findings.some((f: any) => f.type === "sql_injection_risk"))
   })
 
+  test("scanner: findings didedupe, diurutkan severity, by_severity + omitted menyertai cap", async () => {
+    const root = tempRoot()
+    const lines = Array.from({ length: 60 }, (_, i) => `console.log("baris ${i}")`)
+    lines.push("const x = a as any, y = b as any", "const z = c as any;")
+    fs.writeFileSync(path.join(root, "a.js"), lines.join("\n") + "\n")
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_code", { files: ["a.js"] })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    // 60 low (debug) + 2 medium unik (baris as any ganda ter-dedupe jadi 1)
+    assert.equal(out.total, 62)
+    assert.deepEqual(out.by_severity, { high: 0, medium: 2, low: 60 })
+    assert.equal(out.truncated, true)
+    assert.equal(out.omitted, 12)
+    assert.equal(out.findings.length, 50)
+    // Medium tampil duluan walau jumlah low_scans dominan.
+    assert.equal(out.findings[0].severity, "medium")
+    assert.equal(out.findings[1].severity, "medium")
+  })
+
   test("style membaca aturan AGENTS.md dan menyimpan temuan", async () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "AGENTS.md"), "# Aturan\n- naming fungsi pakai snake_case untuk Python\n- komentar error pakai bahasa Indonesia\n")

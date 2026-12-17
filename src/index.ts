@@ -155,21 +155,54 @@ function buildTools(state: State) {
     }
   }
 
+  const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
+
+  /**
+   * Siapkan findings untuk output: dedupe identik, urut severity (high dulu),
+   * lalu potong ke cap. Hitungan by_severity selalu menyertai walau terpotong,
+   * jadi gambaran besarnya tidak hilang — dan temuan high tidak pernah
+   * terdesak keluar oleh temuan low hanya karena urutan penemuan scan.
+   */
+  function prepareFindings(findings: Finding[], cap = 50) {
+    const seen = new Set<string>()
+    const deduped: Finding[] = []
+    for (const f of findings) {
+      const key = `${f.file}|${f.line}|${f.severity}|${f.type}|${f.message}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      deduped.push(f)
+    }
+    deduped.sort(
+      (a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line,
+    )
+    const bySeverity = { high: 0, medium: 0, low: 0 }
+    for (const f of deduped) {
+      if (f.severity === "high") bySeverity.high++
+      else if (f.severity === "medium") bySeverity.medium++
+      else if (f.severity === "low") bySeverity.low++
+    }
+    return { prepared: deduped, bySeverity }
+  }
+
   function scanner(category: string, scan: (files: CodeFile[]) => Finding[]) {
     return async (input: any, ctx: any) => {
       const collected = await collectFor(input, ctx)
       if (collected.error) return jsonResult({ ok: false, findings: [], total: 0, error: collected.error })
-      const findings = scan(collected.files)
+      const { prepared, bySeverity } = prepareFindings(scan(collected.files))
       try {
-        saveCategory(collected.storageRootAbs, category, findings)
+        saveCategory(collected.storageRootAbs, category, prepared)
       } catch {}
       const output: Record<string, unknown> = {
         ok: true,
-        findings: findings.slice(0, 50),
-        total: findings.length,
+        findings: prepared.slice(0, 50),
+        total: prepared.length,
+        by_severity: bySeverity,
         files_scanned: collected.files.length,
       }
-      if (findings.length > 50) output.truncated = true
+      if (prepared.length > 50) {
+        output.truncated = true
+        output.omitted = prepared.length - 50
+      }
       return jsonResult(output)
     }
   }
@@ -209,23 +242,25 @@ function buildTools(state: State) {
     }
     const naming = scanNaming(collected.files)
     const { findings: formatted, formattersRun } = await runFormatters(collected.rootAbs, ctx?.signal)
-    const findings = [...naming, ...formatted]
+    const { prepared, bySeverity } = prepareFindings([...naming, ...formatted])
     try {
-      saveCategory(collected.storageRootAbs, "style", findings)
+      saveCategory(collected.storageRootAbs, "style", prepared)
     } catch {}
     const output: Record<string, unknown> = {
       ok: true,
-      findings: findings.slice(0, 50),
-      total: findings.length,
+      findings: prepared.slice(0, 50),
+      total: prepared.length,
+      by_severity: bySeverity,
       rules: extractAgentsRules(collected.rootAbs),
       formatters_run: formattersRun,
       files_scanned: collected.files.length,
     }
-    if (findings.length > 50) output.truncated = true
+    if (prepared.length > 50) {
+      output.truncated = true
+      output.omitted = prepared.length - 50
+    }
     return jsonResult(output)
   }
-
-  const severityRank: Record<string, number> = { high: 0, medium: 1, low: 2 }
 
   async function findingsRootFor(input: any, ctx: any): Promise<{ abs: string } | { error: string }> {
     // Pakai resolver bersama yang sama dengan collectFor — keputusan
@@ -558,7 +593,7 @@ export default Plugin.define({
             base: { type: "string", description: "Base ref to diff against HEAD (e.g. main)" },
             staged: { type: "boolean", description: "Only staged changes" },
             path: { type: "string", description: "A specific file/directory to review instead of git scope" },
-            repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" },
+            repo: { type: "string", description: "Git repo subdir (auto-detected)" },
           },
           additionalProperties: false,
         },
@@ -586,7 +621,7 @@ export default Plugin.define({
         properties: {
           files: { type: "array", items: { type: "string" }, description: "Explicit files to scan (overrides scope)" },
           dir: { type: "string", description: "Directory to scan (default: files changed in the working tree)" },
-          repo: { type: "string", description: "Sub-directory holding the git repo for diff scope (auto-detected when unambiguous)" },
+          repo: { type: "string", description: "Git repo subdir for diff scope (auto-detected)" },
         },
         additionalProperties: false,
       }
@@ -659,7 +694,7 @@ export default Plugin.define({
           "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists). Release readiness (git/version/tag) is deployer_check_release.",
         input: {
           type: "object",
-          properties: { repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" } },
+          properties: { repo: { type: "string", description: "Git repo subdir (auto-detected)" } },
           additionalProperties: false,
         },
         output: {
@@ -700,7 +735,7 @@ export default Plugin.define({
                 additionalProperties: false,
               },
             },
-            repo: { type: "string", description: "Sub-directory holding the git repo (auto-detected when unambiguous)" },
+            repo: { type: "string", description: "Git repo subdir (auto-detected)" },
           },
           required: ["findings"],
           additionalProperties: false,
