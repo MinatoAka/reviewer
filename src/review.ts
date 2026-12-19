@@ -1480,6 +1480,30 @@ export function compareVariants(
   }
 }
 
+/** Parse baris diagnostik format `file:baris[:kolom]: pesan` (vet/staticcheck/golangci-lint). */
+export function parseGoLintLines(output: string, root: string, type: string): Finding[] {
+  const findings: Finding[] = []
+  for (const raw of output.split("\n")) {
+    if (findings.length >= 500) break
+    const m = raw.trim().match(/^(.+?):(\d+)(?::(\d+))?:\s*(.*)$/)
+    if (m) {
+      findings.push({ file: toPosix(path.relative(root, path.resolve(root, m[1]))), line: Number(m[2]), severity: "medium", type, message: m[4] ? m[4].slice(0, 160) : type })
+    }
+  }
+  return findings
+}
+
+function findOnPath(program: string): boolean {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
+  return dirs.some((d) => {
+    try {
+      return fs.statSync(path.join(d, program)).isFile()
+    } catch {
+      return false
+    }
+  })
+}
+
 function detectManager(root: string): string {
   const has = (n: string) => fs.existsSync(path.join(root, n))
   return has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lock") || has("bun.lockb") ? "bun" : "npm"
@@ -1503,11 +1527,26 @@ export async function runFormatters(
     const vet = await runCapture({ program: "go", args: ["vet", "./..."], cwd: root, timeoutMs: 120000, signal })
     if (!vet.spawnError && vet.output) {
       formattersRun.push("go vet")
-      for (const raw of vet.output.split("\n")) {
-        const m = raw.trim().match(/^(.+?):(\d+)(?::(\d+))?:\s*(.*)$/)
-        if (m) {
-          findings.push({ file: toPosix(path.relative(root, path.resolve(root, m[1]))), line: Number(m[2]), severity: "medium", type: "vet", message: m[4] ? m[4].slice(0, 160) : "go vet" })
-        }
+      findings.push(...parseGoLintLines(vet.output, root, "vet"))
+    }
+    // Linter Go yang lebih dalam, hanya bila proyek mengonfigurasikannya:
+    // golangci-lint bila ada .golangci.*, selain itu staticcheck bila
+    // ada staticcheck.conf atau binernya tersedia di PATH. Keduanya
+    // melampaui go vet yang sudah jalan di atas.
+    const golangciConfig = [".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json"].some((n) =>
+      fs.existsSync(path.join(root, n)),
+    )
+    if (golangciConfig) {
+      const lint = await runCapture({ program: "golangci-lint", args: ["run", "./..."], cwd: root, timeoutMs: 180000, signal })
+      if (!lint.spawnError) {
+        formattersRun.push("golangci-lint run")
+        findings.push(...parseGoLintLines(lint.output, root, "golangci_lint"))
+      }
+    } else if (fs.existsSync(path.join(root, "staticcheck.conf")) || findOnPath("staticcheck")) {
+      const sc = await runCapture({ program: "staticcheck", args: ["./..."], cwd: root, timeoutMs: 180000, signal })
+      if (!sc.spawnError) {
+        formattersRun.push("staticcheck ./...")
+        findings.push(...parseGoLintLines(sc.output, root, "staticcheck"))
       }
     }
   }

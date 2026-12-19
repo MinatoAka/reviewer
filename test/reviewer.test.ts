@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
-import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
+import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
@@ -587,6 +587,44 @@ describe("report gate", () => {
     // Medium tampil duluan walau jumlah low_scans dominan.
     assert.equal(out.findings[0].severity, "medium")
     assert.equal(out.findings[1].severity, "medium")
+  })
+
+  test("parseGoLintLines mem-parsing format file:baris:kolom pesan (linter)", () => {
+    const findings = parseGoLintLines(
+      "pkg/a.go:12:3: shadowed err (staticcheck)\nb.go:4: some warning (govet)\nnoise tanpa titik dua",
+      "/tmp",
+      "golangci_lint",
+    )
+    assert.equal(findings.length, 2)
+    assert.equal(findings[0].line, 12)
+    assert.match(findings[0].message, /shadowed err/)
+    assert.equal(findings[1].type, "golangci_lint")
+  })
+
+  test("style menjalankan golangci-lint bila config proyek ada (biner palsu di PATH)", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "go.mod"), "module example.com/fake\n\ngo 1.24\n")
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\nfunc main() {}\n")
+    fs.writeFileSync(path.join(root, ".golangci.yml"), "linters:\n  enable:\n    - staticcheck\n")
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir)
+    const script = path.join(binDir, "golangci-lint")
+    fs.writeFileSync(script, "#!/bin/sh\necho 'main.go:3:6: defined and not used (staticcheck)'\n")
+    fs.chmodSync(script, 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("reviewer_style", { files: ["main.go"] })
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.ok(out.formatters_run.includes("golangci-lint run"), JSON.stringify(out.formatters_run))
+      assert.ok(
+        out.findings.some((f: any) => f.type === "golangci_lint" && f.message.includes("staticcheck")),
+        JSON.stringify(out.findings),
+      )
+    } finally {
+      process.env.PATH = prevPath
+    }
   })
 
   test("style membaca aturan AGENTS.md dan menyimpan temuan", async () => {

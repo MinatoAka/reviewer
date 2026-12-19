@@ -152,10 +152,12 @@ terbanyak, hitungan `loading plugin` per id, dan run terbaru. Opsi:
 Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:
 
 1. **Formatter/linter proyek dijalankan apa adanya**: `gofmt -l .`
-   dan `go vet ./...` bila ada `go.mod`; script `lint` dari
-   `package.json` (npm/pnpm/yarn/bun sesuai lockfile) bila ada.
-   Outputnya diparse menjadi temuan terstruktur — tidak ada linter
-   baru yang ditanam plugin.
+   dan `go vet ./...` bila ada `go.mod`; di atas vet, `golangci-lint
+   run ./...` bila ada `.golangci.*` di root, atau `staticcheck
+   ./...` bila ada `staticcheck.conf`/binernya di PATH; script
+   `lint` dari `package.json` (npm/pnpm/yarn/bun sesuai lockfile)
+   bila ada. Outputnya diparse menjadi temuan terstruktur — tidak
+   ada linter baru yang ditanam plugin.
 2. **Aturan AGENTS.md diekstrak** dari root proyek (baris-baris
    bertema naming/format/konvensi/error/komentar) dan dikembalikan
    sebagai `rules` — bahan penilaian model, bukan aturan yang
