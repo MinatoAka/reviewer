@@ -128,6 +128,35 @@ Ini daftar periksa untuk mata manusia, bukan validator migrasi.
 Injeksi SQL tetap domain `reviewer_security`, N+1/`SELECT *` tetap
 `reviewer_performance`.
 
+### `reviewer_preflight` — saring repo sebelum diadopsi
+
+Gerbang akuisisi: URL git di-clone `--no-checkout --depth 1` (tanpa
+submodule) ke direktori karantina tmp, atau arsip lokal
+(`.zip`/`.tar`/`.tar.gz`, daftar isinya divalidasi dulu — path
+absolut/`..`/symlink di arsip ditolak) diekstrak di karantina yang
+sama; direktori lokal discan di tempat. Tidak ada apa pun dari
+repo yang dijalankan (tanpa install/build/test). Yang diperiksa:
+
+- Scanner biasa atas file karantina (code/security/performance/database).
+- Rantai unduh-eksekusi (`curl|sh`, unduhan PowerShell, certutil/
+  bitsadmin), reverse shell, indikator penambang, decode-base64 +
+  eksekusi dalam satu file, blob base64 raksasa.
+- Konten menyerupai prompt injection dan instruksi exfiltrasi secret
+  di docs/komentar; keberadaan `AGENTS.md`/`CLAUDE.md`/`.cursorrules`
+  dilaporkan (file itu akan dimuat otomatis oleh sesi yang bekerja
+  di repo tsb).
+- Symlink yang menunjuk keluar pohon repo, URL submodule lokal/
+  berflag, `build.rs`, lifecycle script `package.json` yang
+  menjangkau jaringan.
+- Workflow GitHub: action tak-terpin SHA, `pull_request_target` +
+  checkout, interpolasi event ke `run:`, `permissions: write-all`.
+
+Verdict: `blocked` bila ada temuan high, `warn` bila hanya medium,
+`clean` bila tidak. Karantina dihapus setelah scan kecuali
+`keepQuarantine: true`. Checkout karantina yang kosong padahal
+tree HEAD berisi diperlakukan sebagai error — verdict tidak
+pernah bersih dari scan kosong.
+
 ### `reviewer_schema_audit` — beban skema plugin
 
 Mengukur skema tool semua plugin terpasang (dari `opencode.json` +

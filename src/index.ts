@@ -24,6 +24,7 @@ import {
 import { loadFindings, saveCategory } from "./store.ts"
 import { auditSchemas } from "./schema-audit.ts"
 import { summarizeLogPath } from "./log-summary.ts"
+import { preflightScan } from "./preflight.ts"
 
 // Reviewer tools: pemeriksaan pre-release berbasis diff. Tool terdaftar
 // selalu, tetapi hook `context` menyembunyikannya dari request model
@@ -44,7 +45,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database))\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo)\b/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
@@ -471,7 +472,20 @@ function buildTools(state: State) {
     return jsonResult({ ...summarizeLogPath(typeof input?.path === "string" ? input.path : undefined, top) })
   }
 
-  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary }
+  const preflight = async (input: any, ctx: any) => {
+    const result = await preflightScan(
+      {
+        url: typeof input?.url === "string" ? input.url : undefined,
+        path: typeof input?.path === "string" ? input.path : undefined,
+        ref: typeof input?.ref === "string" ? input.ref : undefined,
+        keepQuarantine: input?.keepQuarantine === true,
+      },
+      ctx?.signal,
+    )
+    return jsonResult({ ...result })
+  }
+
+  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight }
 }
 
 export default Plugin.define({
@@ -720,6 +734,29 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.report,
+      })
+      editor.add({
+        name: "preflight",
+        description:
+          "Preflight-screen a repo before adopting it: fetch into a tmp quarantine without executing anything (git clone --no-checkout, or local dir/archive), then scan for planted-malware patterns (download-exec, decode+exec, reverse shells), prompt injection in docs, escaping symlinks, risky submodules, unsafe workflows, and lifecycle install scripts. Verdict blocked/warn/clean; quarantine is deleted unless keepQuarantine.",
+        input: {
+          type: "object",
+          properties: {
+            url: { type: "string", description: "Git URL or local repo path to clone (exactly one of url/path)" },
+            path: { type: "string", description: "Local directory or .zip/.tar/.tar.gz archive to scan in quarantine" },
+            ref: { type: "string", description: "Git branch/tag to clone (url mode only)" },
+            keepQuarantine: { type: "boolean", description: "Keep the quarantine dir for inspection (default false: deleted)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.preflight,
       })
       editor.add({
         name: "schema_audit",
