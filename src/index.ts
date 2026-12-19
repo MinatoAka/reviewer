@@ -21,6 +21,8 @@ import {
   type Finding,
 } from "./review.ts"
 import { loadFindings, saveCategory } from "./store.ts"
+import { auditSchemas } from "./schema-audit.ts"
+import { summarizeLogPath } from "./log-summary.ts"
 
 // Reviewer tools: pemeriksaan pre-release berbasis diff. Tool terdaftar
 // selalu, tetapi hook `context` menyembunyikannya dari request model
@@ -453,7 +455,21 @@ function buildTools(state: State) {
     })
   }
 
-  return { scope, code, security, performance, style, report, record, variants, outline, refs }
+  const schemaAudit = async (input: any) => {
+    const result = await auditSchemas({
+      configPath: typeof input?.configPath === "string" ? input.configPath : undefined,
+      pluginsDir: typeof input?.pluginsDir === "string" ? input.pluginsDir : undefined,
+      top: typeof input?.top === "number" ? input.top : undefined,
+    })
+    return jsonResult({ ...result })
+  }
+
+  const logSummary = async (input: any) => {
+    const top = typeof input?.top === "number" ? input.top : undefined
+    return jsonResult({ ...summarizeLogPath(typeof input?.path === "string" ? input.path : undefined, top) })
+  }
+
+  return { scope, code, security, performance, style, report, record, variants, outline, refs, schemaAudit, logSummary }
 }
 
 export default Plugin.define({
@@ -693,6 +709,49 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.report,
+      })
+      editor.add({
+        name: "schema_audit",
+        description:
+          "Measure installed plugins' tool-schema burden: chars and approx tokens per tool (name+description+input), always-on vs gated split when a plugin exports a core set, heaviest tools first. Read-only; runs plugin setups against a stub context.",
+        input: {
+          type: "object",
+          properties: {
+            configPath: { type: "string", description: "opencode.json path (default: user config)" },
+            pluginsDir: { type: "string", description: "Auto-discovered plugins dir (default: user config plugins/)" },
+            top: { type: "integer", minimum: 1, maximum: 20, description: "Heaviest tools listed per plugin (default 8)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.schemaAudit,
+      })
+      editor.add({
+        name: "log_summary",
+        description:
+          "Summarize the OpenCode server log (~/.local/share/opencode/log/opencode.log by default): failed plugin loads, top HTTP error URLs, per-plugin load counts, and the latest run. Read-only.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Log file path (default: user opencode.log)" },
+            top: { type: "integer", minimum: 1, maximum: 50, description: "Rows per list (default 10)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.logSummary,
       })
       editor.add({
         name: "record",

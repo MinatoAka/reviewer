@@ -6,6 +6,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
+import { auditSchemas } from "../src/schema-audit.ts"
 import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
@@ -14,8 +15,8 @@ function tempRoot(): string {
 
 describe("integrasi context-text", () => {
   test("salinan context-text.ts identik dengan kanonis antar-plugin", () => {
-    // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder.
-    // Ubah file ini hanya lewat keempat repo sekaligus + perbarui hash di sini.
+    // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder/writer.
+    // Ubah file ini hanya lewat kelima repo sekaligus + perbarui hash di sini.
     const canonical = "7caa6d6b705b7b9541281f0e5465d6ac80c9c173d4096f0d3171957d97c62fbd"
     const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
     assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
@@ -111,7 +112,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("sepuluh tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("dua belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -119,11 +120,13 @@ describe("wiring + auto on/off (context hook)", () => {
       [...defs.keys()].sort(),
       [
         "reviewer_code",
+        "reviewer_log_summary",
         "reviewer_outline",
         "reviewer_performance",
         "reviewer_record",
         "reviewer_refs",
         "reviewer_report",
+        "reviewer_schema_audit",
         "reviewer_scope",
         "reviewer_security",
         "reviewer_style",
@@ -208,6 +211,118 @@ describe("wiring + auto on/off (context hook)", () => {
     const ev = { sessionID: "sx", tools: { reviewer_code: {} }, messages: [{ role: "user", content: "coding biasa" }] }
     await hooks.context(ev)
     assert.ok(ev.tools.reviewer_code)
+  })
+})
+
+describe("schema audit + log summary", () => {
+  test("schema_audit mengukur plugin fixture dari config", async () => {
+    const base = tempRoot()
+    const pluginDir = path.join(base, "fake-plugin")
+    fs.mkdirSync(path.join(pluginDir, "src"), { recursive: true })
+    fs.writeFileSync(
+      path.join(pluginDir, "package.json"),
+      JSON.stringify({ name: "fake-plugin", exports: { ".": "./src/index.ts" } }),
+    )
+    fs.writeFileSync(
+      path.join(pluginDir, "src", "index.ts"),
+      [
+        "export default {",
+        "  async setup(ctx: any) {",
+        "    await ctx.tool.transform((editor: any) => {",
+        '      editor.namespace({ name: "fake" })',
+        '      editor.add({ name: "heavy", description: "x".repeat(900), input: { type: "object", properties: {} } })',
+        '      editor.add({ name: "light", description: "kecil", input: { type: "object", properties: {} } })',
+        "    })",
+        "  },",
+        "}",
+      ].join("\n"),
+    )
+    const configPath = path.join(base, "opencode.json")
+    fs.writeFileSync(configPath, JSON.stringify({ plugins: [{ package: pluginDir }] }))
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_schema_audit", { configPath, pluginsDir: path.join(base, "plugins-kosong") })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    const fake = out.plugins.find((p: any) => p.plugin === "fake-plugin")
+    assert.ok(fake, JSON.stringify(out.plugins))
+    assert.equal(fake.tools, 2)
+    assert.equal(fake.top[0].name, "fake_heavy")
+    assert.ok(fake.total_chars > 900)
+    assert.ok(fake.approx_tokens > 200)
+  })
+
+  test("schema_audit jatuh ke repo sumber bila clone discovery tanpa node_modules", async () => {
+    const base = tempRoot()
+    // Repo sumber: punya stub @opencode/plugin lokal.
+    const repoDir = path.join(base, "fakebuilt")
+    fs.mkdirSync(path.join(repoDir, "src"), { recursive: true })
+    fs.mkdirSync(path.join(repoDir, "node_modules", "@opencode", "plugin"), { recursive: true })
+    fs.writeFileSync(
+      path.join(repoDir, "node_modules", "@opencode", "plugin", "package.json"),
+      JSON.stringify({ name: "@opencode/plugin", version: "0.0.0", type: "module", exports: { ".": "./index.js" } }),
+    )
+    fs.writeFileSync(
+      path.join(repoDir, "node_modules", "@opencode", "plugin", "index.js"),
+      "export const Plugin = { define: (d) => d }\n",
+    )
+    fs.writeFileSync(
+      path.join(repoDir, "package.json"),
+      JSON.stringify({ name: "fakebuilt", exports: { ".": "./src/index.ts" } }),
+    )
+    fs.writeFileSync(
+      path.join(repoDir, "src", "index.ts"),
+      [
+        'import { Plugin } from "@opencode/plugin"',
+        "export default Plugin.define({",
+        '  id: "fakebuilt",',
+        "  async setup(ctx: any) {",
+        "    await ctx.tool.transform((editor: any) => {",
+        '      editor.namespace({ name: "fakebuilt" })',
+        '      editor.add({ name: "only", description: "satu-satunya", input: { type: "object", properties: {} } })',
+        "    })",
+        "  },",
+        "})",
+      ].join("\n"),
+    )
+    // Clone discovery: kode sama persis, tanpa node_modules.
+    const cloneDir = path.join(base, "plugins", "fakebuilt")
+    fs.mkdirSync(path.join(cloneDir, "src"), { recursive: true })
+    fs.cpSync(path.join(repoDir, "package.json"), path.join(cloneDir, "package.json"))
+    fs.cpSync(path.join(repoDir, "src", "index.ts"), path.join(cloneDir, "src", "index.ts"))
+    const configPath = path.join(base, "opencode.json")
+    fs.writeFileSync(configPath, JSON.stringify({ plugins: [] }))
+    const out = await auditSchemas({
+      configPath,
+      pluginsDir: path.join(base, "plugins"),
+      repoRoots: [base],
+    })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    const fake = out.plugins.find((p) => p.plugin === "fakebuilt")
+    assert.ok(fake, JSON.stringify(out))
+    assert.equal(fake.tools, 1)
+    assert.equal(fake.top[0]?.name, "fakebuilt_only")
+    assert.equal(out.errors.some((e) => e.plugin === "fakebuilt"), false)
+  })
+
+  test("log_summary merangkum failed load dan HTTP error dari fixture log", async () => {
+    const logPath = path.join(tempRoot(), "opencode.log")
+    const lines = [
+      'timestamp=2026-12-19T09:00:00.000Z level=INFO run=run1 msg="loading plugin" id=/root/otf role=server',
+      'timestamp=2026-12-19T09:01:00.000Z level=WARN run=run1 message="failed to load plugin" target=/root/memory cause="Cause([Die(BuildMessage: boom)])" role=server',
+      'timestamp=2026-12-19T09:02:00.000Z level=WARN run=run1 message="failed to load plugin" target=/root/memory cause="Cause([Die(BuildMessage: boom)])" role=server',
+      'timestamp=2026-12-19T09:03:00.000Z level=INFO run=run1 message="Sent HTTP response" http.method=POST http.url=/api/rpc/otf/stats http.status=400',
+      'timestamp=2026-12-19T09:04:00.000Z level=INFO run=run1 message="Sent HTTP response" http.method=POST http.url=/api/rpc/otf/stats http.status=400',
+      'timestamp=2026-12-19T09:05:00.000Z level=INFO run=run1 message="Sent HTTP response" http.method=GET http.url=/api/config http.status=200',
+    ]
+    fs.writeFileSync(logPath, lines.join("\n"))
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_log_summary", { path: logPath })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.latest_run, "run1")
+    assert.equal(out.failed_loads[0].target, "/root/memory")
+    assert.equal(out.failed_loads[0].count, 2)
+    assert.equal(out.http_errors[0].url, "/api/rpc/otf/stats")
+    assert.equal(out.http_errors[0].count, 2)
+    assert.equal(out.plugin_loads[0].id, "/root/otf")
   })
 })
 

@@ -111,6 +111,25 @@ keamanan formal (SAST sungguhan tetap alat seperti CodeQL/Semgrep).
 Ukuran bundle dan waktu load halaman **bukan** domain sini — itu
 `builder_audit_performance`.
 
+### `reviewer_schema_audit` — beban skema plugin
+
+Mengukur skema tool semua plugin terpasang (dari `opencode.json` +
+direktori plugins auto-discovered) sebagai JSON nama+deskripsi+input:
+total per plugin, tool terberat, dan — bila plugin mengekspor set
+core-nya (mis. `BUILDER_CORE_TOOLS`) — porsi yang selalu tampil vs
+ter-gate. Setup plugin dijalankan melawan stub context di direktori
+temp; tidak ada tool yang dieksekusi. Pakai untuk menemukan kandidat
+gating berikutnya dengan angka, bukan tebakan. Opsi: `configPath`,
+`pluginsDir`, `top`.
+
+### `reviewer_log_summary` — ringkasan opencode.log
+
+Meringkas log server OpenCode (default
+`~/.local/share/opencode/log/opencode.log`, maksimal 8 MB terakhir):
+kegagalan muat plugin per target+penyebab, URL HTTP error (>=400)
+terbanyak, hitungan `loading plugin` per id, dan run terbaru. Opsi:
+`path` (harus file `.log` di home/tmpdir), `top`.
+
 ### `reviewer_style`
 
 Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:

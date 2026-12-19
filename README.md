@@ -39,6 +39,8 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_outline` | Outline ringkas satu file: deklarasi + tanda tangan + rentang baris (Go penuh termasuk generics/method), pengganti membaca file panjang ke konteks. |
 | `reviewer_refs` | Semua definisi/pemakaian satu simbol per file:baris (termasuk test), sadar selector Go dan baris import. |
 | `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
+| `reviewer_schema_audit` | Ukur beban skema tool semua plugin terpasang (karakter + aproksimasi token per tool, porsi selalu-tampil vs ter-gate) untuk menemukan kandidat gating berikutnya. |
+| `reviewer_log_summary` | Ringkas `opencode.log`: kegagalan muat plugin, URL HTTP error terbanyak, hitungan muat per plugin, run terbaru. |
 
 Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
 dan digabung oleh `reviewer_report` — model tidak perlu mengingat
@@ -51,10 +53,12 @@ reviewer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 6 tool
+│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 12 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
-│   └── store.ts               Penyimpanan temuan .reviewer/findings.json
-├── test/reviewer.test.ts      40 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs)
+│   ├── store.ts               Penyimpanan temuan .reviewer/findings.json
+│   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
+│   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
+├── test/reviewer.test.ts      44 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + schema-audit/log-summary)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
