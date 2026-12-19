@@ -778,7 +778,11 @@ export function collectCodeFiles(
       try {
         const st = fs.statSync(resolved.abs)
         if (!st.isFile() || st.size > 1_000_000) continue
-        files.push({ rel: resolved.rel, content: fs.readFileSync(resolved.abs, "utf8") })
+        const buf = fs.readFileSync(resolved.abs)
+        // Biner (byte NUL di awal file) dilewati seperti ripgrep —
+        // membacanya sebagai teks hanya menghasilkan noise.
+        if (buf.subarray(0, 8192).includes(0)) continue
+        files.push({ rel: resolved.rel, content: buf.toString("utf8") })
         break
       } catch {}
     }

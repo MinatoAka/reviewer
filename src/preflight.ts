@@ -88,8 +88,10 @@ function collectForScan(rootAbs: string): { files: CodeFile[]; symlinks: Symlink
       try {
         const st = fs.statSync(abs)
         const buf = fs.readFileSync(abs)
-        files.push({ rel, content: buf.subarray(0, MAX_FILE_BYTES).toString("utf8") })
         void st
+        // Biner (byte NUL di awal file) dilewati seperti ripgrep.
+        if (buf.subarray(0, 8192).includes(0)) continue
+        files.push({ rel, content: buf.subarray(0, MAX_FILE_BYTES).toString("utf8") })
       } catch {}
     }
   }

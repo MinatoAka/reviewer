@@ -61,7 +61,7 @@ reviewer/
 │   ├── preflight.ts           Saring repo di karantina sebelum diadopsi (clone/arisp tanpa eksekusi)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      50 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight)
+├── test/reviewer.test.ts      52 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight + skip biner)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini
