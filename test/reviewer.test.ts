@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
-import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
+import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
@@ -704,6 +704,59 @@ describe("report gate", () => {
       assert.ok(out.formatters_run.includes("golangci-lint run"), JSON.stringify(out.formatters_run))
       assert.ok(
         out.findings.some((f: any) => f.type === "golangci_lint" && f.message.includes("staticcheck")),
+        JSON.stringify(out.findings),
+      )
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
+
+  test("parseAstGrepStream mem-parsing NDJSON scan (line 0-based, severity, noise dilewati)", () => {
+    const line = (n: number, sev: string) =>
+      JSON.stringify({
+        text: "eval(x)",
+        range: { start: { line: n, column: 10 }, end: { line: n, column: 18 } },
+        file: "src/a.ts",
+        ruleId: "no-eval",
+        severity: sev,
+        message: "jangan eval",
+      })
+    const findings = parseAstGrepStream(["[warn] noise", line(0, "error"), line(4, "warning")].join("\n"), "/tmp")
+    assert.equal(findings.length, 2)
+    assert.equal(findings[0].line, 1)
+    assert.equal(findings[0].severity, "high")
+    assert.equal(findings[0].type, "astgrep")
+    assert.match(findings[0].message, /no-eval: jangan eval/)
+    assert.equal(findings[1].line, 5)
+    assert.equal(findings[1].severity, "medium")
+  })
+
+  test("style menjalankan ast-grep scan bila sgconfig proyek ada (biner palsu di PATH)", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\nfunc main() {}\n")
+    fs.writeFileSync(path.join(root, "sgconfig.yml"), "ruleDirs:\n  - rules\n")
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir)
+    const script = path.join(binDir, "ast-grep")
+    const finding = JSON.stringify({
+      text: "eval(x)",
+      range: { start: { line: 0, column: 0 }, end: { line: 0, column: 8 } },
+      file: "main.go",
+      ruleId: "no-eval",
+      severity: "error",
+      message: "jangan eval",
+    })
+    fs.writeFileSync(script, `#!/bin/sh\necho '${finding.replace(/'/g, "'\\''")}'\n`)
+    fs.chmodSync(script, 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("reviewer_style", { files: ["main.go"] })
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.ok(out.formatters_run.includes("ast-grep scan"), JSON.stringify(out.formatters_run))
+      assert.ok(
+        out.findings.some((f: any) => f.type === "astgrep" && f.message.includes("no-eval")),
         JSON.stringify(out.findings),
       )
     } finally {

@@ -1497,6 +1497,36 @@ export function parseGoLintLines(output: string, root: string, type: string): Fi
   return findings
 }
 
+/** Parse output `ast-grep scan --json=stream` (NDJSON) menjadi Finding. */
+export function parseAstGrepStream(output: string, root: string): Finding[] {
+  const findings: Finding[] = []
+  for (const raw of output.split("\n")) {
+    if (findings.length >= 500) break
+    const line = raw.trim()
+    if (!line.startsWith("{")) continue
+    let obj: Record<string, any>
+    try {
+      obj = JSON.parse(line) as Record<string, any>
+    } catch {
+      continue
+    }
+    if (!obj || typeof obj !== "object" || typeof obj.file !== "string") continue
+    const startLine = Number(obj.range?.start?.line)
+    const severity =
+      obj.severity === "error" ? "high" : obj.severity === "warning" ? "medium" : "low"
+    const ruleId = typeof obj.ruleId === "string" && obj.ruleId ? obj.ruleId : "ast-grep"
+    const message = typeof obj.message === "string" && obj.message ? obj.message : "ast-grep"
+    findings.push({
+      file: toPosix(path.relative(root, path.resolve(root, obj.file))),
+      line: Number.isFinite(startLine) ? startLine + 1 : 1,
+      severity: severity as Finding["severity"],
+      type: "astgrep",
+      message: `${ruleId}: ${message}`.slice(0, 160),
+    })
+  }
+  return findings
+}
+
 function findOnPath(program: string): boolean {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
   return dirs.some((d) => {
@@ -1572,6 +1602,17 @@ export async function runFormatters(
       }
     }
   } catch {}
+
+  // ast-grep: aturan struktural proyek sendiri, hanya bila proyek
+  // membawa sgconfig.yml/yaml — pola kondisional yang sama dengan
+  // golangci-lint di atas. Tanpa config, tidak ada yang dijalankan.
+  if (fs.existsSync(path.join(root, "sgconfig.yml")) || fs.existsSync(path.join(root, "sgconfig.yaml"))) {
+    const sg = await runCapture({ program: "ast-grep", args: ["scan", "--json=stream", "."], cwd: root, timeoutMs: 180000, signal })
+    if (!sg.spawnError) {
+      formattersRun.push("ast-grep scan")
+      findings.push(...parseAstGrepStream(sg.output, root))
+    }
+  }
 
   return { findings, formattersRun }
 }
