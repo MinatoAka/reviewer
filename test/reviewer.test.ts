@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
-import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, reviewerScope, scanCode, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
+import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
@@ -112,7 +112,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("dua belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("tiga belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -120,6 +120,7 @@ describe("wiring + auto on/off (context hook)", () => {
       [...defs.keys()].sort(),
       [
         "reviewer_code",
+        "reviewer_database",
         "reviewer_log_summary",
         "reviewer_outline",
         "reviewer_performance",
@@ -142,6 +143,7 @@ describe("wiring + auto on/off (context hook)", () => {
     assert.equal(detectReviewIntent("audit keamanan kode ini"), true)
     assert.equal(detectReviewIntent("periksa kode di fungsi login"), true)
     assert.equal(detectReviewIntent("pre-release check please"), true)
+    assert.equal(detectReviewIntent("periksa migrasi database sqlite ini"), true)
     assert.equal(detectReviewIntent("tambahkan fitur login baru"), false)
     assert.equal(detectReviewIntent("jalankan testnya"), false)
   })
@@ -402,6 +404,32 @@ describe("scanner code/security/performance/style", () => {
     for (const t of ["empty_catch", "swallowed_promise", "unsafe_cast", "debug_statement", "debug_leftover", "incomplete_marker"]) {
       assert.ok(types.includes(t), `${t} hilang dari ${JSON.stringify(types)}`)
     }
+  })
+
+  test("scanDatabase menangkap DDL destruktif dan DELETE/UPDATE tanpa WHERE", () => {
+    const files: CodeFile[] = [
+      {
+        rel: "db/migrations/001_init.sql",
+        content: [
+          "CREATE TABLE users (id INTEGER, name TEXT);",
+          "DROP TABLE legacy_sessions;",
+          "DELETE FROM sessions;",
+          "UPDATE users SET active = 0;",
+          "PRAGMA foreign_keys = OFF;",
+        ].join("\n"),
+      },
+      {
+        rel: "app/main.go",
+        content: 'db.Exec("UPDATE candles SET close = 0 WHERE id = ?")\n',
+      },
+    ]
+    const types = scanDatabase(files).map((f) => f.type)
+    assert.ok(types.includes("destructive_ddl"))
+    assert.ok(types.includes("delete_without_where"))
+    assert.ok(types.includes("fk_enforcement_off"))
+    assert.ok(types.includes("create_table_no_pk"))
+    // Hanya UPDATE tanpa WHERE dari SQL yang kena; yang Go ber-WHERE tidak.
+    assert.equal(types.filter((t) => t === "update_without_where").length, 1)
   })
 
   test("scanSecurity menangkap SQL concat, TLS off, pickle, weak crypto", () => {

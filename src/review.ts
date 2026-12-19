@@ -751,7 +751,7 @@ export interface CodeFile {
 const CODE_EXTS = new Set([
   ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
   ".py", ".go", ".java", ".kt", ".kts", ".rs", ".rb", ".php", ".cs",
-  ".swift", ".c", ".h", ".cpp", ".hpp", ".scala", ".sh", ".bash",
+  ".swift", ".c", ".h", ".cpp", ".hpp", ".scala", ".sh", ".bash", ".sql",
 ])
 
 export function collectCodeFiles(
@@ -1061,6 +1061,54 @@ export function scanPerformance(files: CodeFile[]): Finding[] {
           findings.push({ file: f.rel, line: lineAt(starts[i]), severity: "medium", type: "nested_loop", message: "loop bersarang — pastikan kompleksitasnya memang perlu" })
           break
         }
+      }
+    }
+  }
+  return findings
+}
+
+// --- database: bahaya SQL/migrasi -----------------------------------------------
+// Heuristik baris/jendela-pendek seperti scanner lain: daftar periksa
+// untuk mata manusia, bukan validator migrasi. Pola injeksi SQL tetap
+// domain reviewer_security; N+1/SELECT * tetap reviewer_performance.
+
+export function scanDatabase(files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  for (const f of files) {
+    const lineAt = makeLineIndex(f.content)
+    const lines = f.content.split("\n")
+    lines.forEach((line, idx) => {
+      if (/^\s*DROP\s+(TABLE|DATABASE|SCHEMA|INDEX)\b/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "high", type: "destructive_ddl", message: "DROP destruktif — pastikan ada backup/rollback dan gerbang eksplisit sebelum jalan di production" })
+      }
+      if (/\bTRUNCATE\s+TABLE\b/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "high", type: "truncate_table", message: "TRUNCATE menghapus semua baris tabel — verifikasi memang diinginkan" })
+      }
+      if (/\bALTER\s+TABLE\b[^;\n]*\bDROP\s+(COLUMN|TABLE)\b/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "medium", type: "alter_drop", message: "ALTER ... DROP menghapus kolom/tabel — data di dalamnya hilang permanen" })
+      }
+      if (/PRAGMA\s+foreign_keys\s*=\s*OFF/i.test(line)) {
+        findings.push({ file: f.rel, line: idx + 1, severity: "medium", type: "fk_enforcement_off", message: "foreign_keys=OFF mematikan penegakan FK — integritas referensial tidak dijaga" })
+      }
+      // DELETE/UPDATE tanpa WHERE: lihat baris ini + 2 berikutnya karena
+      // statement di string/migrasi sering terbungkus beberapa baris.
+      const stmt = /\b(DELETE\s+FROM|UPDATE)\s+([A-Za-z_][\w.]*)/i.exec(line)
+      if (stmt && !/\bWHERE\b/i.test(lines.slice(idx, idx + 3).join(" "))) {
+        const isDelete = stmt[1].toUpperCase().startsWith("DELETE")
+        findings.push({
+          file: f.rel,
+          line: idx + 1,
+          severity: "high",
+          type: isDelete ? "delete_without_where" : "update_without_where",
+          message: isDelete
+            ? "DELETE tanpa WHERE menghapus semua baris tabel"
+            : "UPDATE tanpa WHERE mengubah semua baris tabel",
+        })
+      }
+    })
+    for (const m of f.content.matchAll(/\bCREATE\s+TABLE\b[^;]{0,2000}/gi)) {
+      if (!/\bPRIMARY\s+KEY\b/i.test(m[0])) {
+        findings.push({ file: f.rel, line: lineAt(m.index ?? 0), severity: "low", type: "create_table_no_pk", message: "CREATE TABLE tanpa PRIMARY KEY terlihat — periksa apakah memang disengaja" })
       }
     }
   }

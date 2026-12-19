@@ -33,6 +33,7 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_code` | Pola soal kualitas code: catch kosong, promise ditelan, cast paksa, debug tertinggal, marker TODO, supresi linter. |
 | `reviewer_security` | Pola keamanan code biasa: injeksi SQL/command, kripto lemah, TLS verify off, CORS wildcard, deserialisasi tak aman, SSRF & traversal shapes. (Secrets ter-hardcode tetap domain `builder_audit_secrets`.) |
 | `reviewer_performance` | Hotspot: query/fetch di dalam loop (curiga N+1), `SELECT *`, query tanpa LIMIT, blocking sync call, nested loop, alokasi di loop. |
+| `reviewer_database` | Bahaya database di SQL/migrasi/kode: DDL destruktif (DROP/TRUNCATE), DELETE/UPDATE tanpa WHERE, ALTER DROP, `foreign_keys=OFF`, CREATE TABLE tanpa PRIMARY KEY. Heuristik daftar periksa, bukan runner migrasi. |
 | `reviewer_style` | Jalankan formatter/linter proyek (`gofmt`, `go vet`, script `lint`) dan parse hasilnya, ekstrak aturan AGENTS.md, cek konsistensi nama fungsi. |
 | `reviewer_record` | Catat temuan manual/semantik (bug logika, edge case) ke store yang sama agar ikut ke gerbang report. |
 | `reviewer_variants` | Bandingkan dua varian proyek (mis. OSS vs premium): file, fungsi, dan dependensi yang hanya ada di satu sisi, dengan allowlist sisi. |
@@ -53,12 +54,12 @@ reviewer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 12 tool
+│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 13 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   ├── store.ts               Penyimpanan temuan .reviewer/findings.json
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      44 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + schema-audit/log-summary)
+├── test/reviewer.test.ts      45 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

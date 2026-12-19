@@ -14,6 +14,7 @@ import {
   reviewerScope,
   runFormatters,
   scanCode,
+  scanDatabase,
   scanNaming,
   scanPerformance,
   scanSecurity,
@@ -43,7 +44,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan))\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database))\b/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
@@ -217,6 +218,7 @@ function buildTools(state: State) {
   const code = scanner("code", scanCode)
   const security = scanner("security", scanSecurity)
   const performance = scanner("performance", scanPerformance)
+  const database = scanner("database", scanDatabase)
 
   const style = async (input: any, ctx: any) => {
     const collected = await collectFor(input, ctx)
@@ -469,7 +471,7 @@ function buildTools(state: State) {
     return jsonResult({ ...summarizeLogPath(typeof input?.path === "string" ? input.path : undefined, top) })
   }
 
-  return { scope, code, security, performance, style, report, record, variants, outline, refs, schemaAudit, logSummary }
+  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary }
 }
 
 export default Plugin.define({
@@ -661,6 +663,15 @@ export default Plugin.define({
         output: scanOutput,
         options: { namespace: "reviewer", codemode: true },
         execute: tools.performance,
+      })
+      editor.add({
+        name: "database",
+        description:
+          "Scan database hazards in SQL/migrations/code: destructive DDL (DROP/TRUNCATE), DELETE/UPDATE without WHERE, ALTER DROP, foreign_keys=OFF, CREATE TABLE without PRIMARY KEY. Heuristic checklist, not a migration runner — pair with reviewer_security for injection patterns.",
+        input: scanInput,
+        output: scanOutput,
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.database,
       })
       editor.add({
         name: "style",

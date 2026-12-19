@@ -111,6 +111,23 @@ keamanan formal (SAST sungguhan tetap alat seperti CodeQL/Semgrep).
 Ukuran bundle dan waktu load halaman **bukan** domain sini — itu
 `builder_audit_performance`.
 
+### `reviewer_database` — bahaya SQL/migrasi
+
+Heuristik baris atas file `.sql` dan kode (file `.sql` kini ikut
+terkumpul scanner):
+
+- `destructive_ddl` / `truncate_table` — DROP/TRUNCATE: pastikan ada
+  backup/rollback dan gerbang eksplisit sebelum production.
+- `delete_without_where` / `update_without_where` — statement tanpa
+  WHERE (jendela 3 baris) menyentuh semua baris.
+- `alter_drop` — `ALTER ... DROP` menghapus kolom/tabel permanen.
+- `fk_enforcement_off` — `PRAGMA foreign_keys=OFF` mematikan FK.
+- `create_table_no_pk` — CREATE TABLE tanpa PRIMARY KEY.
+
+Ini daftar periksa untuk mata manusia, bukan validator migrasi.
+Injeksi SQL tetap domain `reviewer_security`, N+1/`SELECT *` tetap
+`reviewer_performance`.
+
 ### `reviewer_schema_audit` — beban skema plugin
 
 Mengukur skema tool semua plugin terpasang (dari `opencode.json` +

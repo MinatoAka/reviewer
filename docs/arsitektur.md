@@ -4,10 +4,10 @@
 
 ```
 src/
-  index.ts    Registrasi plugin, 12 tool reviewer_*, hook context
+  index.ts    Registrasi plugin, 13 tool reviewer_*, hook context
               (auto on/off), slash command /review-on & /review-off
   review.ts   Scope git + klasifikasi risiko, scanner statis
-              (code/security/performance), style (formatter + AGENTS.md
+              (code/security/performance/database), style (formatter + AGENTS.md
               + naming), runCapture untuk git/linter
   store.ts    Penyimpanan temuan .reviewer/findings.json per kategori
   schema-audit.ts Audit beban skema tool plugin (setup vs stub context)
