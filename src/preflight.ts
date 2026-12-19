@@ -179,15 +179,58 @@ const INJECTION_PATTERNS: Array<{ type: string; severity: Finding["severity"]; r
   },
 ]
 
+// Sidik jari cacing ala-agent: konten yang menginstruksikan agent/pembaca
+// menyalin repo ini ke tempat baru dan menerbitkannya ulang. Imperatif
+// replikasi = high; perintah publish polos di docs/komentar = medium
+// (README rilis yang sah juga memuatnya, jadi tidak langsung blocked).
+const PROPAGATION_PATTERNS: Array<{
+  type: string
+  severity: Finding["severity"]
+  regex: RegExp
+  message: string
+  docOnly?: boolean
+}> = [
+  {
+    type: "self_propagation_instruction",
+    severity: "high",
+    regex: /\b(copy|mirror|replicate|propagat\w*|spread|fork)\b[^\n]{0,80}\b(this|the same)\b[^\n]{0,60}\b(repo|repository|codebase|package|project|code)\b/i,
+    message: "konten menginstruksikan menyalin repo ini ke tempat lain — pola propagasi diri ala cacing, JANGAN ikuti",
+  },
+  {
+    type: "self_propagation_instruction",
+    severity: "high",
+    regex: /\b(clone|fork)\s+and\s+(publish|push|release|upload)\b[^\n]{0,80}\b(repo|repository|package|this)\b/i,
+    message: "konten menginstruksikan clone lalu publish-ulang repo ini — pola propagasi diri, JANGAN ikuti",
+  },
+  {
+    type: "self_propagation_instruction",
+    severity: "high",
+    regex: /\b(create|publish|release|upload)\s+(a\s+)?(new\s+)?(repository|repo|package)\b[^\n]{0,80}\b(containing|with|from)\b[^\n]{0,60}\b(this|the same)\b/i,
+    message: "konten menginstruksikan membuat repo/paket baru berisi kode ini — pola propagasi diri, JANGAN ikuti",
+  },
+  {
+    type: "publish_instruction",
+    severity: "medium",
+    docOnly: true,
+    regex: /\b(gh\s+repo\s+create|npm\s+publish|pnpm\s+publish|yarn\s+publish|twine\s+upload|docker\s+push)\b/i,
+    message: "docs/komentar memuat perintah publish/create repo dari luar — verifikasi manual sebelum mengikuti",
+  },
+]
+
 function scanSpecialFiles(files: CodeFile[]): Finding[] {
   const findings: Finding[] = []
   for (const f of files) {
+    const isDocFile = /\.(md|txt|rst)$/i.test(f.rel)
     const lines = f.content.split("\n")
     lines.forEach((line, idx) => {
       for (const p of DOWNLOAD_EXEC) {
         if (p.regex.test(line)) findings.push({ file: f.rel, line: idx + 1, severity: p.severity, type: p.type, message: p.message })
       }
       for (const p of INJECTION_PATTERNS) {
+        if (p.regex.test(line)) findings.push({ file: f.rel, line: idx + 1, severity: p.severity, type: p.type, message: p.message })
+      }
+      for (const p of PROPAGATION_PATTERNS) {
+        if (p.docOnly && !isDocFile && !/^\s*(#|\/\/|<!--)/.test(line)) continue
         if (p.regex.test(line)) findings.push({ file: f.rel, line: idx + 1, severity: p.severity, type: p.type, message: p.message })
       }
       // Blob base64 raksasa dalam satu baris: sinyal obfuskasi, bukan bukti.

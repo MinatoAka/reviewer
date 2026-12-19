@@ -142,7 +142,10 @@ repo yang dijalankan (tanpa install/build/test). Yang diperiksa:
   bitsadmin), reverse shell, indikator penambang, decode-base64 +
   eksekusi dalam satu file, blob base64 raksasa.
 - Konten menyerupai prompt injection dan instruksi exfiltrasi secret
-  di docs/komentar; keberadaan `AGENTS.md`/`CLAUDE.md`/`.cursorrules`
+  di docs/komentar, termasuk instruksi propagasi diri (menyalin/
+  memfork repo ini lalu menerbitkannya ulang — temuan high) dan
+  perintah publish polos di docs/komentar (medium); keberadaan
+  `AGENTS.md`/`CLAUDE.md`/`.cursorrules`
   dilaporkan (file itu akan dimuat otomatis oleh sesi yang bekerja
   di repo tsb).
 - Symlink yang menunjuk keluar pohon repo, URL submodule lokal/

@@ -41,7 +41,7 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_refs` | Semua definisi/pemakaian satu simbol per file:baris (termasuk test), sadar selector Go dan baris import. |
 | `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
 | `reviewer_schema_audit` | Ukur beban skema tool semua plugin terpasang (karakter + aproksimasi token per tool, porsi selalu-tampil vs ter-gate) untuk menemukan kandidat gating berikutnya. |
-| `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan. Verdict `blocked`/`warn`/`clean`; karantina dihapus sesudahnya kecuali `keepQuarantine`. |
+| `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan, instruksi propagasi diri. Verdict `blocked`/`warn`/`clean`; karantina dihapus sesudahnya kecuali `keepQuarantine`. |
 | `reviewer_log_summary` | Ringkas `opencode.log`: kegagalan muat plugin, URL HTTP error terbanyak, hitungan muat per plugin, run terbaru. |
 
 Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
