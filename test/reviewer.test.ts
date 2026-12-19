@@ -1,5 +1,6 @@
 import { describe, test } from "node:test"
 import assert from "node:assert/strict"
+import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -10,6 +11,16 @@ import { classifyAreas, compareVariants, detectRepoRoot, findGitIndexLock, revie
 function tempRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-test-"))
 }
+
+describe("integrasi context-text", () => {
+  test("salinan context-text.ts identik dengan kanonis antar-plugin", () => {
+    // Hash SHA-256 salinan kanonis di memory/reviewer/deployer/builder.
+    // Ubah file ini hanya lewat keempat repo sekaligus + perbarui hash di sini.
+    const canonical = "8fe26e2872760a7cb9f31543f39ccbd96e5ab51d574bb8181d010d91455187be"
+    const src = fs.readFileSync(new URL("../src/context-text.ts", import.meta.url), "utf8")
+    assert.equal(crypto.createHash("sha256").update(src).digest("hex"), canonical)
+  })
+})
 
 async function loadPlugin(root: string, options: Record<string, unknown> = {}) {
   const defs = new Map<string, any>()
