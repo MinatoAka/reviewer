@@ -25,6 +25,7 @@ import { loadFindings, saveCategory } from "./store.ts"
 import { auditSchemas } from "./schema-audit.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
+import { summarizeLoc } from "./loc.ts"
 
 // Reviewer tools: pemeriksaan pre-release berbasis diff. Tool terdaftar
 // selalu, tetapi hook `context` menyembunyikannya dari request model
@@ -45,7 +46,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo)\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode)\b/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
@@ -485,7 +486,19 @@ function buildTools(state: State) {
     return jsonResult({ ...result })
   }
 
-  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight }
+  const loc = async (input: any, ctx: any) => {
+    const result = await summarizeLoc(
+      root,
+      {
+        path: typeof input?.path === "string" && input.path.trim() ? input.path.trim() : undefined,
+        files: input?.files === true,
+      },
+      ctx?.signal,
+    )
+    return jsonResult({ ...result })
+  }
+
+  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight, loc }
 }
 
 export default Plugin.define({
@@ -757,6 +770,27 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.preflight,
+      })
+      editor.add({
+        name: "loc",
+        description:
+          "Count lines by language (files/code/comments/blanks) for the project or a subdirectory, honoring .gitignore. Uses the tokei binary when available, otherwise a built-in approximate counter. Optionally list the largest files.",
+        input: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Subdirectory to count (default: project root)" },
+            files: { type: "boolean", description: "Also list largest files by lines (default false)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.loc,
       })
       editor.add({
         name: "schema_audit",

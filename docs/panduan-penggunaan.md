@@ -160,6 +160,17 @@ Verdict: `blocked` bila ada temuan high, `warn` bila hanya medium,
 tree HEAD berisi diperlakukan sebagai error — verdict tidak
 pernah bersih dari scan kosong.
 
+### `reviewer_loc` — statistik baris per bahasa
+
+Hitung files/lines/code/comments/blanks per bahasa untuk proyek
+atau subdirektori (`path`), sadar `.gitignore` (repo git memakai
+`git ls-files --exclude-standard`) dan melewatkan file biner.
+Bila biner `tokei` tersedia di PATH, hasilnya dipakai (termasuk
+akuntansi bahasa tertanam); tanpa itu, penghitung native
+heuristik per keluarga bahasa dipakai — cukup untuk ukuran dan
+komposisi, bukan angka absolut. `files: true` menyertakan daftar
+file terbesar menurut jumlah baris.
+
 ### `reviewer_schema_audit` — beban skema plugin
 
 Mengukur skema tool semua plugin terpasang (dari `opencode.json` +

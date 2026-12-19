@@ -1527,7 +1527,7 @@ export function parseAstGrepStream(output: string, root: string): Finding[] {
   return findings
 }
 
-function findOnPath(program: string): boolean {
+export function findOnPath(program: string): boolean {
   const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)
   return dirs.some((d) => {
     try {

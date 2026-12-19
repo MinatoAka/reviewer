@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
+import { parseTokeiJson } from "../src/loc.ts"
 import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
 function tempRoot(): string {
@@ -112,7 +113,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("empat belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("lima belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -121,6 +122,7 @@ describe("wiring + auto on/off (context hook)", () => {
       [
         "reviewer_code",
         "reviewer_database",
+        "reviewer_loc",
         "reviewer_log_summary",
         "reviewer_outline",
         "reviewer_performance",
@@ -289,6 +291,91 @@ describe("preflight karantina", () => {
     assert.equal(out.verdict, "blocked")
     assert.ok(out.findings.some((f: any) => f.type === "download_exec"))
     assert.equal(out.quarantine_dir, undefined)
+  })
+})
+
+describe("loc (statistik baris per bahasa)", () => {
+  test("parseTokeiJson mengagregasi children dan mengabaikan Total", () => {
+    const parsed = parseTokeiJson(
+      JSON.stringify({
+        Go: {
+          code: 10,
+          comments: 2,
+          blanks: 1,
+          lines: 13,
+          children: { Markdown: { code: 0, comments: 5, blanks: 1, lines: 6, children: {} } },
+          reports: [{ name: "main.go", stats: { code: 10, comments: 2, blanks: 1, lines: 13 } }],
+        },
+        Total: { code: 10, comments: 7, blanks: 2, lines: 19 },
+      }),
+    )
+    assert.ok(parsed)
+    const go = parsed.languages.find((l) => l.language === "Go")
+    assert.equal(go?.code, 10)
+    assert.equal(go?.comments, 7)
+    assert.equal(go?.files, 1)
+    assert.equal(parsed.topFiles[0].file, "main.go")
+  })
+
+  test("native: hitung per bahasa, gitignore dihormati, biner dilewati", async () => {
+    const root = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "t@e.c")
+    git("config", "user.name", "T")
+    fs.mkdirSync(path.join(root, "generated"), { recursive: true })
+    fs.writeFileSync(path.join(root, ".gitignore"), "generated/\n")
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\n// komentar\nfunc main() {}\n")
+    fs.writeFileSync(path.join(root, "script.py"), "# judul\nx = 1\n\ny = 2\n")
+    fs.writeFileSync(path.join(root, "generated", "junk.go"), "package generated\n")
+    fs.writeFileSync(path.join(root, "blob.go"), Buffer.concat([Buffer.from("package b\n"), Buffer.from([0])]))
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_loc", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.ok(["native", "tokei"].includes(out.source), out.source)
+    const go = out.languages.find((l: any) => l.language === "Go")
+    assert.equal(go.files, 1, JSON.stringify(out.languages))
+    assert.equal(go.code, 2)
+    assert.equal(go.comments, 1)
+    assert.equal(go.blanks, 1)
+    const py = out.languages.find((l: any) => l.language === "Python")
+    assert.equal(py.code, 2)
+    assert.equal(py.comments, 1)
+    assert.equal(out.totals.files, 2)
+  })
+
+  test("jalur biner tokei dipakai bila tersedia di PATH (biner palsu)", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n")
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir)
+    const fixture = JSON.stringify({
+      Go: {
+        code: 10,
+        comments: 2,
+        blanks: 1,
+        lines: 13,
+        children: {},
+        reports: [{ name: "main.go", stats: { code: 10, comments: 2, blanks: 1, lines: 13 } }],
+      },
+      Total: { code: 10, comments: 2, blanks: 1, lines: 13 },
+    })
+    const script = path.join(binDir, "tokei")
+    fs.writeFileSync(script, `#!/bin/sh\necho '${fixture.replace(/'/g, "'\\''")}'\n`)
+    fs.chmodSync(script, 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("reviewer_loc", { files: true })
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.equal(out.source, "tokei")
+      assert.equal(out.languages[0].language, "Go")
+      assert.equal(out.languages[0].code, 10)
+      assert.equal(out.top_files[0].lines, 13)
+    } finally {
+      process.env.PATH = prevPath
+    }
   })
 })
 

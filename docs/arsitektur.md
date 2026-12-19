@@ -4,7 +4,7 @@
 
 ```
 src/
-  index.ts    Registrasi plugin, 14 tool reviewer_*, hook context
+  index.ts    Registrasi plugin, 15 tool reviewer_*, hook context
               (auto on/off), slash command /review-on & /review-off
   review.ts   Scope git + klasifikasi risiko, scanner statis
               (code/security/performance/database), style (formatter + AGENTS.md
@@ -12,6 +12,7 @@ src/
   store.ts    Penyimpanan temuan .reviewer/findings.json per kategori
   schema-audit.ts Audit beban skema tool plugin (setup vs stub context)
   preflight.ts  Akuisisi karantina (clone/arisp tanpa eksekusi) + verdict
+  loc.ts        Statistik LOC per bahasa (tokei bila ada, native fallback)
   log-summary.ts  Parser opencode.log: failed load, HTTP error, muat plugin
 test/
   reviewer.test.ts  Pure logic + wiring + hook auto on/off + git fixture
