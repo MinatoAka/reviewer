@@ -160,6 +160,24 @@ Verdict: `blocked` bila ada temuan high, `warn` bila hanya medium,
 tree HEAD berisi diperlakukan sebagai error — verdict tidak
 pernah bersih dari scan kosong.
 
+**Kontrak**:
+- *requires*: tepat satu dari `url`/`path`; `ref` mengikuti sintaks
+  nama ref git yang aman.
+- *ensures*: tidak ada kode repo yang dieksekusi; karantina dihapus
+  kecuali `keepQuarantine`; verdict mengikuti severity tertinggi.
+
+**Asumsi & lubang yang diketahui**:
+- Dipercaya: biner `git`/`tar`/`unzip` di PATH, filesystem lokal,
+  dan host yang menjalankannya. Isi repo *tidak* dipercaya.
+- Pola adalah heuristik daftar-periksa, bukan bukti: obfuskasi di
+  luar pola yang dikenal bisa lolos; `clean` berarti "tidak ada pola
+  dikenal yang kena", bukan "terbukti aman".
+- Checkout karantina menulis file apa adanya (termasuk symlink);
+  symlink tidak diikuti saat scan, dan bila `keepQuarantine`
+  dipakai, tidak mengikutinya adalah tanggung jawab pemanggil.
+- File di luar daftar ekstensi yang discan, file >256KB, dan file
+  setelah 2.500 pertama tidak diperiksa isinya.
+
 ### `reviewer_loc` — statistik baris per bahasa
 
 Hitung files/lines/code/comments/blanks per bahasa untuk proyek
