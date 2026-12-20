@@ -179,6 +179,27 @@ pernah bersih dari scan kosong.
 - File di luar daftar ekstensi yang discan, file >256KB, dan file
   setelah 2.500 pertama tidak diperiksa isinya.
 
+**Manifest & skor (v0.12.0)**: preflight juga memeriksa manifest
+paket ala plugin-scanner (nama/versi tidak valid, field license dan
+README hilang, path yang dideklarasikan `main`/`exports` tidak ada,
+file `.env` terbawa, workflow tanpa `permissions` eksplisit) — hanya
+bila ada `package.json` di root. Hasil menyertakan
+`scores.quality_score/quality_grade` (deduction-based dari findings:
+high 25, medium 10, low 3) yang sengaja terpisah dari
+`scores.trust_score/provenance` (asal sumber: lokal home/tmp atau URL
+remote + pinned ref), meniru pemisahan quality vs trust pada
+trust-scoring plugin modern.
+
+### `reviewer_inventory` — inventaris & drift plugin terpasang
+
+Snapshot direktori plugin/paket menjadi inventaris ala AI-BOM:
+path, ukuran, dan sha256 per file sumber (`node_modules`/`.git`/
+`dist` dilewati, symlink tidak diikuti) plus digest keseluruhan.
+Simpan hasilnya sebagai baseline JSON, lalu panggil lagi dengan
+`baselinePath` untuk melihat drift — file added/removed/changed
+sejak baseline — misalnya untuk mengawasi plugin yang sudah terpasang
+dari perubahan tak terduga antar-sesi.
+
 ### `reviewer_loc` — statistik baris per bahasa
 
 Hitung files/lines/code/comments/blanks per bahasa untuk proyek

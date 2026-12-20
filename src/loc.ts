@@ -286,7 +286,10 @@ interface TokeiNode {
   reports?: Array<{ name?: string; stats?: { code?: number; comments?: number; blanks?: number; lines?: number } }>
 }
 
-export function parseTokeiJson(text: string): { languages: LocLanguage[]; topFiles: Array<{ file: string; lines: number; code: number }> } | undefined {
+export function parseTokeiJson(
+  text: string,
+  rootAbs = "",
+): { languages: LocLanguage[]; topFiles: Array<{ file: string; lines: number; code: number }> } | undefined {
   let data: Record<string, TokeiNode>
   try {
     data = JSON.parse(text) as Record<string, TokeiNode>
@@ -296,11 +299,29 @@ export function parseTokeiJson(text: string): { languages: LocLanguage[]; topFil
   if (!data || typeof data !== "object" || Array.isArray(data)) return undefined
   const languages: LocLanguage[] = []
   const topFiles: Array<{ file: string; lines: number; code: number }> = []
+  // Tokei mengklasifikasi berdasarkan ekstensi saja; file biner bernama
+  // .go ikut terhitung. Jalur native melewati file ber-NUL (baris 262) —
+  // jalur tokei menyamakan perilaku itu dengan menyaring report biner
+  // dan mengurangkan statistiknya dari total bahasa (fixture lama tanpa
+  // rootAbs tetap berperilaku seperti sebelumnya).
+  const isBinaryReport = (name: string): boolean => {
+    if (!rootAbs) return false
+    const abs = path.isAbsolute(name) ? name : path.join(rootAbs, name)
+    try {
+      return fs.readFileSync(abs).subarray(0, 8192).includes(0)
+    } catch {
+      return false
+    }
+  }
   const accumulate = (node: TokeiNode, acc: { code: number; comments: number; blanks: number; lines: number }) => {
-    acc.code += Number(node.code ?? 0) || 0
-    acc.comments += Number(node.comments ?? 0) || 0
-    acc.blanks += Number(node.blanks ?? 0) || 0
-    acc.lines += Number(node.lines ?? 0) || 0
+    const code = Number(node.code ?? 0) || 0
+    const comments = Number(node.comments ?? 0) || 0
+    const blanks = Number(node.blanks ?? 0) || 0
+    acc.code += code
+    acc.comments += comments
+    acc.blanks += blanks
+    // Total bahasa tokei tidak punya field lines; turunkan dari komponennya.
+    acc.lines += Number(node.lines ?? 0) || code + comments + blanks
     for (const child of Object.values(node.children ?? {})) accumulate(child, acc)
   }
   for (const [name, node] of Object.entries(data)) {
@@ -309,9 +330,16 @@ export function parseTokeiJson(text: string): { languages: LocLanguage[]; topFil
     accumulate(node, acc)
     let fileCount = 0
     for (const r of node.reports ?? []) {
-      fileCount++
       const lines = Number(r.stats?.lines ?? 0) || 0
       const code = Number(r.stats?.code ?? 0) || 0
+      if (typeof r.name === "string" && isBinaryReport(r.name)) {
+        acc.code = Math.max(0, acc.code - code)
+        acc.comments = Math.max(0, acc.comments - (Number(r.stats?.comments ?? 0) || 0))
+        acc.blanks = Math.max(0, acc.blanks - (Number(r.stats?.blanks ?? 0) || 0))
+        acc.lines = Math.max(0, acc.lines - lines)
+        continue
+      }
+      fileCount++
       if (typeof r.name === "string") topFiles.push({ file: r.name, lines, code })
     }
     languages.push({ language: name, files: fileCount, ...acc })
@@ -364,7 +392,7 @@ export async function summarizeLoc(
     args.push(targetAbs)
     const run = await runCapture({ program: "tokei", args, cwd: rootAbs, timeoutMs: 180000, signal, maxOutputChars: 4_000_000 })
     if (!run.spawnError) {
-      const parsed = parseTokeiJson(run.output)
+      const parsed = parseTokeiJson(run.output, rootAbs)
       if (parsed) {
         return {
           ok: true,

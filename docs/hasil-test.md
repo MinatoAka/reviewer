@@ -17,11 +17,15 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 39
-ℹ suites 4
-ℹ pass 39
+ℹ tests 59
+ℹ suites 15
+ℹ pass 59
 ℹ fail 0
+ℹ duration_ms 47547.923211
 ```
+
+(Angka commit pertama adalah 39 test/4 suite; jejak per versi di
+bawah bagian ini mencatat bagaimana suite tumbuh ke angka terkini.)
 
 Typecheck (`tsc --noEmit`): bersih, tanpa error.
 
@@ -50,3 +54,39 @@ Satu hal ketahuan test scope: `git status --porcelain` melipat
 direktori untracked menjadi satu entri `src/` sehingga file barunya
 tidak terlihat. Diperbaiki dengan `-uall` agar file untracked
 terdaftar satu-satu.
+
+## Jejak per versi
+
+### v0.8.0–v0.11.0 (ringkas, detail di commit)
+
+- v0.8.0 (`ec3a6cd`): golangci-lint/staticcheck kondisional di
+  `reviewer_style`; v0.9.x: `reviewer_preflight` + deteksi propagasi;
+  v0.10.0 (`413a25f`): ast-grep kondisional; v0.11.0 (`3df463d`):
+  `reviewer_loc` hibrida tokei/native. Suite pada v0.11.0: 57 test.
+
+### v0.12.0 — manifest scanner, trust scores, inventory drift, perbaikan loc/tokei (2026-12-20)
+
+Adopsi disiplin HOL Guard (plugin scanner) dan Rattle (kontrak presisi):
+
+- **Manifest scanner** di preflight: `manifest_name_invalid`,
+  `manifest_version_invalid`, `manifest_path_missing` (path
+  `main`/`exports`/dll yang dideklarasikan tidak ada), `missing_license`,
+  `missing_readme`, `env_file_present`, `action_permissions_unset`.
+  Hanya berlaku bila ada `package.json` di root.
+- **Trust scores dua dimensi**: `quality_score/grade` deduction-based
+  dari counts (high 25, medium 10, low 3, cap 100), terpisah dari
+  `trust_score/provenance` yang murni dari asal sumber (lokal di
+  home/tmp, URL remote + pinned ref). Test memverifikasi skor konsisten
+  persis dengan counts dan paket bersih bernilai 100/A.
+- **`reviewer_inventory`** (tool ke-16): snapshot sha256 per file
+  sumber (node_modules dilewati) + diff baseline
+  added/removed/changed teruji pada fixture yang diubah setelah
+  baseline diambil; direktori di luar proyek ditolak.
+- **Perbaikan loc jalur tokei**: file biner ber-ekstensi kode kini
+  dilewati seperti jalur native (sebelumnya ikut terhitung bila biner
+  tokei terpasang), dan `lines` diturunkan dari code+comments+blanks
+  (sebelumnya selalu 0). Kegagalan ini direproduksi persis pada commit
+  `e4becb5` di worktree bersih — murni pre-existing, bukan regresi v0.12.0.
+
+Hasil suite penuh v0.12.0 (mesin pengembangan): tests 59, suites 15,
+pass 59, fail 0; typecheck bersih.

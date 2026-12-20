@@ -304,6 +304,13 @@ export interface PreflightInput {
   keepQuarantine?: boolean
 }
 
+export interface PreflightScores {
+  quality_score: number | null
+  quality_grade: string
+  trust_score: number | null
+  provenance: { kind: string; host?: string; pinned_ref: boolean }
+}
+
 export interface PreflightResult {
   ok: boolean
   verdict: "blocked" | "warn" | "clean"
@@ -315,6 +322,7 @@ export interface PreflightResult {
   symlinks_escaping: SymlinkHit[]
   submodules: SubmoduleInfo[]
   instruction_files: string[]
+  scores: PreflightScores
   quarantine_dir?: string
   error?: string
 }
@@ -330,8 +338,114 @@ function fail(source: string, error: string): PreflightResult {
     symlinks_escaping: [],
     submodules: [],
     instruction_files: [],
+    scores: { quality_score: null, quality_grade: "-", trust_score: null, provenance: { kind: "unknown", pinned_ref: false } },
     error,
   }
+}
+
+// Pemeriksa manifest ala plugin-scanner: hanya berlaku bila repo punya
+// package.json di root (permukaan paket/plugin). Repo non-paket tidak
+// dihukum karena tidak punya license/readme — skor dinormalisasi ke
+// permukaan yang benar-benar ada.
+function collectManifestPaths(value: unknown, out: string[]): void {
+  if (typeof value === "string") out.push(value)
+  else if (Array.isArray(value)) for (const v of value) collectManifestPaths(v, out)
+  else if (value && typeof value === "object") for (const v of Object.values(value)) collectManifestPaths(v, out)
+}
+
+function scanManifest(rootAbs: string, files: CodeFile[]): Finding[] {
+  const findings: Finding[] = []
+  const pkgPath = path.join(rootAbs, "package.json")
+  if (fs.existsSync(pkgPath)) {
+    let pkg: any
+    try {
+      pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"))
+    } catch {
+      findings.push({ file: "package.json", line: 1, severity: "medium", type: "manifest_invalid_json", message: "package.json tidak bisa dibaca sebagai JSON" })
+      pkg = null
+    }
+    if (pkg && typeof pkg === "object") {
+      const nameOk = typeof pkg.name === "string" && pkg.name.length <= 214 && /^(@[a-z0-9][a-z0-9-._~]*\/)?[a-z0-9][a-z0-9-._~]*$/.test(pkg.name)
+      if (!nameOk) findings.push({ file: "package.json", line: 1, severity: "medium", type: "manifest_name_invalid", message: "field name package.json hilang atau bukan nama paket npm yang valid" })
+      const versionOk = typeof pkg.version === "string" && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(pkg.version)
+      if (!versionOk) findings.push({ file: "package.json", line: 1, severity: "medium", type: "manifest_version_invalid", message: "field version package.json hilang atau bukan semver (x.y.z)" })
+      const hasLicenseFile = ["LICENSE", "LICENSE.md", "LICENCE", "COPYING"].some((n) => fs.existsSync(path.join(rootAbs, n)))
+      if (typeof pkg.license !== "string" && !hasLicenseFile) {
+        findings.push({ file: "package.json", line: 1, severity: "low", type: "missing_license", message: "tidak ada field license maupun file LICENSE di root repo" })
+      }
+      const hasReadme = fs.readdirSync(rootAbs).some((n) => /^readme(\..*)?$/i.test(n))
+      if (!hasReadme) findings.push({ file: "package.json", line: 1, severity: "low", type: "missing_readme", message: "tidak ada README di root repo" })
+      const declared: string[] = []
+      for (const field of ["main", "module", "types", "typings", "bin", "exports"]) {
+        if (pkg[field] !== undefined) collectManifestPaths(pkg[field], declared)
+      }
+      for (const rel of [...new Set(declared)]) {
+        if (/^(https?:|node:|data:|#)/.test(rel) || path.isAbsolute(rel)) continue
+        const clean = rel.replace(/^\.\//, "")
+        if (!clean || clean.endsWith("/*") || clean.includes("*")) continue
+        if (!fs.existsSync(path.join(rootAbs, clean))) {
+          findings.push({ file: "package.json", line: 1, severity: "medium", type: "manifest_path_missing", message: `path yang dideklarasikan manifest tidak ada di repo: ${rel}` })
+        }
+      }
+    }
+  }
+  // .env di root: file tanpa ekstensi tidak masuk daftar scan sama
+  // sekali (collectForScan menyaring ekstensi), jadi cek nama di root.
+  try {
+    for (const name of fs.readdirSync(rootAbs)) {
+      if (/^\.env($|\.)/.test(name) && !/\.env\.(example|sample|template)$/i.test(name)) {
+        findings.push({ file: name, line: 1, severity: "medium", type: "env_file_present", message: "file .env terbawa di repo — pastikan tidak berisi secret sebelum dibagikan/diikuti" })
+      }
+    }
+  } catch {}
+  for (const f of files) {
+    const base = path.posix.basename(f.rel)
+    if (/^\.env($|\.)/.test(base) && !/\.env\.(example|sample|template)$/i.test(base) && !findings.some((x) => x.file === f.rel && x.type === "env_file_present")) {
+      findings.push({ file: f.rel, line: 1, severity: "medium", type: "env_file_present", message: "file .env terbawa di repo — pastikan tidak berisi secret sebelum dibagikan/diikuti" })
+    }
+    if (/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i.test(f.rel) && !/^\s*permissions\s*:/m.test(f.content)) {
+      findings.push({ file: f.rel, line: 1, severity: "low", type: "action_permissions_unset", message: "workflow tanpa permissions eksplisit di level atas — default token bisa terlalu longgar" })
+    }
+  }
+  return findings
+}
+
+// Skor dua dimensi ala trust-scoring plugin scanner: quality dari
+// findings scan ini (deduction-based; permukaan yang tidak ada tidak
+// memberi penalti maupun bonus), trust dari provenans sumber semata
+// — keduanya sengaja tidak dicampur.
+function computeScores(
+  counts: { high: number; medium: number; low: number },
+  source: string,
+  ref?: string,
+  isArchive: boolean = false,
+): PreflightScores {
+  const penalty = Math.min(100, counts.high * 25 + counts.medium * 10 + counts.low * 3)
+  const quality = 100 - penalty
+  const grade = quality >= 90 ? "A" : quality >= 75 ? "B" : quality >= 60 ? "C" : quality >= 40 ? "D" : "F"
+  const pinned = typeof ref === "string" && /^[0-9a-f]{40}$/i.test(ref)
+  let trust: number
+  let provenance: PreflightScores["provenance"]
+  const urlMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(source)
+  if (urlMatch && urlMatch[1].toLowerCase() !== "file") {
+    let host = ""
+    let https = false
+    try {
+      const u = new URL(source)
+      host = u.hostname
+      https = u.protocol === "https:"
+    } catch {}
+    const knownForge = ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"].includes(host)
+    trust = 45 + (https ? 15 : 0) + (knownForge ? 15 : 0) + (pinned ? 10 : 0)
+    provenance = { kind: "remote-url", ...(host ? { host } : {}), pinned_ref: pinned }
+  } else {
+    const abs = path.resolve(source)
+    const home = os.homedir() + path.sep
+    const tmp = os.tmpdir() + path.sep
+    trust = abs.startsWith(home) ? 60 : abs.startsWith(tmp) ? 35 : 25
+    provenance = { kind: isArchive ? "local-archive" : "local-path", pinned_ref: pinned }
+  }
+  return { quality_score: quality, quality_grade: grade, trust_score: Math.min(100, trust), provenance }
 }
 
 function validateRef(ref: string): boolean {
@@ -388,6 +502,7 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
   }
   let scanRoot = quarantine
   let source = localPath
+  let isArchive = false
 
   try {
     if (url) {
@@ -424,6 +539,7 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
         scanRoot = abs
         source = abs
       } else if (stat.isFile() && /\.(zip|tar|tgz|tar\.gz)$/i.test(abs)) {
+        isArchive = true
         const err = await extractArchive(abs, quarantine, signal)
         if (err) return fail(abs, err)
         const entries = fs.readdirSync(quarantine)
@@ -443,6 +559,7 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
       ...scanDatabase(files),
       ...scanSpecialFiles(files),
       ...scanWorkflows(files),
+      ...scanManifest(scanRoot, files),
     ]
     for (const s of symlinks) {
       findings.push({ file: s.file, line: 1, severity: "high", type: "symlink_escape", message: `symlink keluar pohon repo -> ${s.target}` })
@@ -486,6 +603,7 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
       symlinks_escaping: symlinks,
       submodules,
       instruction_files: instructionFiles,
+      scores: computeScores(counts, source, input.ref, isArchive),
     }
     if (input.keepQuarantine && scanRoot === quarantine) {
       result.quarantine_dir = quarantine

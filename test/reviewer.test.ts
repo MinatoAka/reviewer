@@ -113,7 +113,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("lima belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("enam belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -122,6 +122,7 @@ describe("wiring + auto on/off (context hook)", () => {
       [
         "reviewer_code",
         "reviewer_database",
+        "reviewer_inventory",
         "reviewer_loc",
         "reviewer_log_summary",
         "reviewer_outline",
@@ -149,6 +150,8 @@ describe("wiring + auto on/off (context hook)", () => {
     assert.equal(detectReviewIntent("periksa migrasi database sqlite ini"), true)
     assert.equal(detectReviewIntent("tambahkan fitur login baru"), false)
     assert.equal(detectReviewIntent("jalankan testnya"), false)
+    assert.equal(detectReviewIntent("inventaris plugin yang terpasang"), true)
+    assert.equal(detectReviewIntent("cek manifest paket ini"), true)
   })
 
   test("extractLatestUserText membaca bagian teks dari berbagai bentuk pesan", () => {
@@ -277,6 +280,77 @@ describe("preflight karantina", () => {
     assert.equal(out.ok, true, JSON.stringify(out))
     assert.equal(out.files_scanned, 0)
     assert.equal(out.verdict, "clean")
+  })
+
+  test("manifest rusak + .env + workflow tanpa permissions: findings manifest dan skor dua dimensi", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "Bad Name!", version: "1.0", main: "dist/missing.js", exports: { ".": "./src/index.ts" } }),
+    )
+    fs.mkdirSync(path.join(root, "src"), { recursive: true })
+    fs.writeFileSync(path.join(root, "src/index.ts"), "export {}\n")
+    fs.writeFileSync(path.join(root, ".env"), "API_KEY=rahasia\n")
+    fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true })
+    fs.writeFileSync(path.join(root, ".github/workflows/ci.yml"), "on: [push]\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_preflight", { path: root })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    const types = out.findings.map((f: any) => f.type)
+    for (const t of ["manifest_name_invalid", "manifest_version_invalid", "manifest_path_missing", "missing_license", "missing_readme", "env_file_present", "action_permissions_unset"]) {
+      assert.ok(types.includes(t), `${t} hilang dari ${JSON.stringify(types)}`)
+    }
+    // Skor konsisten persis dengan counts (deduction-based).
+    const expected = 100 - Math.min(100, out.counts.high * 25 + out.counts.medium * 10 + out.counts.low * 3)
+    assert.equal(out.scores.quality_score, expected)
+    assert.ok(["D", "F", "C"].includes(out.scores.quality_grade), out.scores.quality_grade)
+    // Fixture di tmpdir: trust provenans lokal 35, bukan dari findings.
+    assert.equal(out.scores.trust_score, 35)
+    assert.equal(out.scores.provenance.kind, "local-path")
+    assert.equal(out.scores.provenance.pinned_ref, false)
+
+    // Paket bersih: manifest valid + LICENSE + README -> quality 100/A.
+    const good = tempRoot()
+    fs.writeFileSync(path.join(good, "package.json"), JSON.stringify({ name: "ok-pkg", version: "1.0.0", license: "MIT", main: "index.js" }))
+    fs.writeFileSync(path.join(good, "index.js"), "export {}\n")
+    fs.writeFileSync(path.join(good, "README.md"), "# ok\n")
+    fs.writeFileSync(path.join(good, "LICENSE"), "MIT\n")
+    const clean = await call("reviewer_preflight", { path: good })
+    assert.equal(clean.verdict, "clean", JSON.stringify(clean.findings))
+    assert.equal(clean.scores.quality_score, 100)
+    assert.equal(clean.scores.quality_grade, "A")
+  })
+
+  test("inventory: snapshot mengabaikan node_modules, diff mendeteksi added/removed/changed, dir luar ditolak", async () => {
+    const root = tempRoot()
+    const pkg = path.join(root, "pkg")
+    fs.mkdirSync(path.join(pkg, "src"), { recursive: true })
+    fs.mkdirSync(path.join(pkg, "node_modules", "dep"), { recursive: true })
+    fs.writeFileSync(path.join(pkg, "src", "index.ts"), "export const a = 1\n")
+    fs.writeFileSync(path.join(pkg, "src", "util.ts"), "export const b = 2\n")
+    fs.writeFileSync(path.join(pkg, "node_modules", "dep", "x.js"), "module.exports = 1\n")
+    const { call } = await loadPlugin(root)
+
+    const snap = await call("reviewer_inventory", { dir: "pkg" })
+    assert.equal(snap.ok, true, JSON.stringify(snap))
+    assert.equal(snap.files, 2)
+    assert.match(snap.digest, /^[0-9a-f]{64}$/)
+    assert.deepEqual(snap.entries.map((e: any) => e.path), ["src/index.ts", "src/util.ts"])
+
+    fs.writeFileSync(path.join(root, "baseline.json"), JSON.stringify({ entries: snap.entries }))
+    fs.writeFileSync(path.join(pkg, "src", "index.ts"), "export const a = 99\n")
+    fs.writeFileSync(path.join(pkg, "src", "new.ts"), "export const c = 3\n")
+    fs.rmSync(path.join(pkg, "src", "util.ts"))
+    const diffed = await call("reviewer_inventory", { dir: "pkg", baselinePath: "baseline.json" })
+    assert.equal(diffed.ok, true, JSON.stringify(diffed))
+    assert.deepEqual(diffed.diff.counts, { added: 1, removed: 1, changed: 1 })
+    assert.equal(diffed.diff.added[0], "src/new.ts")
+    assert.equal(diffed.diff.removed[0], "src/util.ts")
+    assert.equal(diffed.diff.changed[0], "src/index.ts")
+    assert.equal(diffed.diff.unchanged, 0)
+
+    const outside = await call("reviewer_inventory", { dir: "../luar" })
+    assert.equal(outside.ok, false)
   })
 
   test("url lokal: clone --no-checkout ke karantina lalu verdict blocked", async () => {

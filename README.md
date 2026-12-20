@@ -51,7 +51,8 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_refs` | Semua definisi/pemakaian satu simbol per file:baris (termasuk test), sadar selector Go dan baris import. |
 | `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
 | `reviewer_schema_audit` | Ukur beban skema tool semua plugin terpasang (karakter + aproksimasi token per tool, porsi selalu-tampil vs ter-gate) untuk menemukan kandidat gating berikutnya. |
-| `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan, instruksi propagasi diri. Verdict `blocked`/`warn`/`clean`; karantina dihapus sesudahnya kecuali `keepQuarantine`. |
+| `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan, instruksi propagasi diri, dan masalah manifest paket (nama/versi/license/path tak valid, `.env` terbawa). Verdict `blocked`/`warn`/`clean` plus skor quality & trust terpisah; karantina dihapus sesudahnya kecuali `keepQuarantine`. |
+| `reviewer_inventory` | Inventaris plugin/paket terpasang ala AI-BOM: sha256+ukuran per file sumber (node_modules dilewati) dengan digest keseluruhan; dengan baseline JSON, laporkan drift added/removed/changed sejak pemindaian terakhir. Read-only. |
 | `reviewer_log_summary` | Ringkas `opencode.log`: kegagalan muat plugin, URL HTTP error terbanyak, hitungan muat per plugin, run terbaru. |
 | `reviewer_loc` | Statistik baris per bahasa (files/code/comments/blanks) ala tokei — biner tokei bila tersedia, penghitung native sadar-gitignore sebagai fallback; opsi daftar file terbesar. |
 
@@ -66,14 +67,14 @@ reviewer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 15 tool
+│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 16 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   ├── store.ts               Penyimpanan temuan .reviewer/findings.json
 │   ├── preflight.ts           Saring repo di karantina sebelum diadopsi (clone/arisp tanpa eksekusi)
 │   └── loc.ts                 Statistik LOC per bahasa (biner tokei bila ada, native fallback)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      57 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight + skip biner + ast-grep + loc)
+├── test/reviewer.test.ts      59 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner + ast-grep + loc + inventory drift)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

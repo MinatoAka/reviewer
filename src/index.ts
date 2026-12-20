@@ -26,6 +26,7 @@ import { auditSchemas } from "./schema-audit.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
 import { summarizeLoc } from "./loc.ts"
+import { buildInventory, parseBaseline } from "./inventory.ts"
 
 // Reviewer tools: pemeriksaan pre-release berbasis diff. Tool terdaftar
 // selalu, tetapi hook `context` menyembunyikannya dari request model
@@ -46,7 +47,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode)\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode|inventaris|inventory|\bmanifest\b|drift\s+(plugin|file|paket))\b/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
@@ -498,7 +499,32 @@ function buildTools(state: State) {
     return jsonResult({ ...result })
   }
 
-  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight, loc }
+  const inventory = async (input: any) => {
+    const dirInput = typeof input?.dir === "string" && input.dir.trim() ? input.dir.trim() : "."
+    const resolved = resolveInside(root, dirInput)
+    if (!resolved) return jsonResult({ ok: false, error: `dir di luar proyek sesi atau tidak valid: ${dirInput}` })
+    try {
+      if (!fs.statSync(resolved.abs).isDirectory()) return jsonResult({ ok: false, error: `dir bukan direktori: ${dirInput}` })
+    } catch {
+      return jsonResult({ ok: false, error: `dir tidak ditemukan: ${dirInput}` })
+    }
+    let baseline: ReturnType<typeof parseBaseline> | undefined
+    if (typeof input?.baselinePath === "string" && input.baselinePath.trim()) {
+      const bResolved = resolveInside(root, input.baselinePath.trim())
+      if (!bResolved) return jsonResult({ ok: false, error: `baselinePath di luar proyek sesi atau tidak valid: ${input.baselinePath}` })
+      let text: string
+      try {
+        text = fs.readFileSync(bResolved.abs, "utf8")
+      } catch {
+        return jsonResult({ ok: false, error: `baseline tidak ditemukan: ${input.baselinePath}` })
+      }
+      baseline = parseBaseline(text)
+      if (typeof baseline === "string") return jsonResult({ ok: false, error: baseline })
+    }
+    return jsonResult({ ...buildInventory(resolved.abs, Array.isArray(baseline) ? baseline : undefined) })
+  }
+
+  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight, loc, inventory }
 }
 
 export default Plugin.define({
@@ -751,7 +777,7 @@ export default Plugin.define({
       editor.add({
         name: "preflight",
         description:
-          "Preflight-screen a repo before adopting it: fetch into a tmp quarantine without executing anything (git clone --no-checkout, or local dir/archive), then scan for planted-malware patterns (download-exec, decode+exec, reverse shells), prompt injection in docs, escaping symlinks, risky submodules, unsafe workflows, and lifecycle install scripts. Verdict blocked/warn/clean; quarantine is deleted unless keepQuarantine.",
+          "Preflight-screen a repo before adopting it: fetch into a tmp quarantine without executing anything (git clone --no-checkout, or local dir/archive), then scan for planted-malware patterns (download-exec, decode+exec, reverse shells), prompt injection in docs, escaping symlinks, risky submodules, unsafe workflows, lifecycle install scripts, and manifest problems (invalid/missing name/version/license, declared paths that do not exist, stray .env files). Verdict blocked/warn/clean plus separate quality and trust scores; quarantine is deleted unless keepQuarantine.",
         input: {
           type: "object",
           properties: {
@@ -791,6 +817,27 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.loc,
+      })
+      editor.add({
+        name: "inventory",
+        description:
+          "Snapshot an installed plugin/package directory as an AI-BOM style inventory (path, bytes, sha256 per source file; node_modules/.git/dist skipped) with an overall digest. With baselinePath (JSON {entries:[...]} inside the project) also reports drift: added/removed/changed files since the baseline was taken. Read-only.",
+        input: {
+          type: "object",
+          properties: {
+            dir: { type: "string", description: "Directory inside the project to inventory (default: project root)" },
+            baselinePath: { type: "string", description: "Baseline inventory JSON inside the project to diff against (optional)" },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.inventory,
       })
       editor.add({
         name: "schema_audit",

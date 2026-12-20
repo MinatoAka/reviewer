@@ -4,7 +4,7 @@
 
 ```
 src/
-  index.ts    Registrasi plugin, 15 tool reviewer_*, hook context
+  index.ts    Registrasi plugin, 16 tool reviewer_*, hook context
               (auto on/off), slash command /review-on & /review-off
   review.ts   Scope git + klasifikasi risiko, scanner statis
               (code/security/performance/database), style (formatter + AGENTS.md
