@@ -8,15 +8,19 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Termux-lightgrey)
 [![Support via Saweria](https://img.shields.io/badge/Support-Saweria-orange)](https://saweria.co/AKaAturDompet)
 
-> **English summary:** Pre-release review tools for OpenCode: diff scope
-> with risk areas, static code/security/performance/database/style scanners,
-> dependency and schema-burden audits, log summaries, repo preflight
-> screening, and a gated report. Tools stay hidden until review intent is
-> detected. Full documentation below is in Bahasa Indonesia.
+> **English summary:** Pre-release review and antivirus repo screening for
+> OpenCode: quarantine preflight scans catch planted payloads and
+> worm-style propagation instructions before a repo is adopted, plus diff
+> review, static scanners, schema/log audits, LOC stats, and a gated
+> report. Tools stay hidden until review intent is detected. Full
+> documentation below is in Bahasa Indonesia.
 
-Plugin server OpenCode (V2) untuk pemeriksaan **sebelum rilis**: tentukan
-scope diff dan area risikonya, pindai code/security/performance/style pada
-perubahan itu, lalu gabungkan temuannya menjadi laporan gerbang.
+Plugin server OpenCode (V2) untuk pemeriksaan **sebelum rilis** dan
+penyaringan antivirus repo baru: saring repo di karantina tanpa eksekusi
+(`reviewer_preflight` — payload tanam, rantai unduh-eksekusi, dan
+instruksi propagasi ala cacing diblokir sebelum repo diadopsi), tentukan
+scope diff dan area risikonya, pindai code/security/performance/database/
+style pada perubahan itu, lalu gabungkan temuannya menjadi laporan gerbang.
 Builder membuat, writer menulis, deployer merilis — reviewer yang
 mengecek semuanya sebelum berangkat.
 
