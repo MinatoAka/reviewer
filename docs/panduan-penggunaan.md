@@ -12,7 +12,8 @@ Ini ciri khas plugin ini — **tool-nya tidak selalu tampil**:
   review. Nol beban token skema saat coding biasa.
 - **Otomatis menyala** begitu pesan user terakhir mengandung niat
   review: *review, audit, periksa, teliti, cek kode/perubahan,
-  sebelum rilis, pre-release, code review*. Status aktif menempel per
+  sebelum rilis, pre-release, code review, database/sqlite/migrasi,
+  preflight/clone repo, LOC/ukuran kode*. Status aktif menempel per
   sesi (persist di storage plugin), jadi turn lanjutan dalam sesi
   review yang sama tetap dapat tool-nya.
 - **Manual**: slash command `/review-on` menyalakan paksa sesi ini,
