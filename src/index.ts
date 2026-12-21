@@ -821,7 +821,7 @@ export default Plugin.define({
       editor.add({
         name: "inventory",
         description:
-          "Snapshot an installed plugin/package directory as an AI-BOM style inventory (path, bytes, sha256 per source file; node_modules/.git/dist skipped) with an overall digest. With baselinePath (JSON {entries:[...]} inside the project) also reports drift: added/removed/changed files since the baseline was taken. Read-only.",
+          "Snapshot an installed plugin/package directory as an inventory (path, bytes, sha256 per source file; node_modules/.git/dist skipped) with an overall digest. With baselinePath (JSON {entries:[...]} inside the project) also reports drift: added/removed/changed files since the baseline was taken. Read-only.",
         input: {
           type: "object",
           properties: {

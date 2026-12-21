@@ -2,7 +2,7 @@ import * as crypto from "node:crypto"
 import * as fs from "node:fs"
 import * as path from "node:path"
 
-// Inventory + drift ala AI-BOM: rekam sidik (path, ukuran, sha256) semua
+// Inventory + drift: rekam sidik (path, ukuran, sha256) semua
 // file sumber di sebuah direktori plugin/paket, lalu bandingkan dengan
 // baseline tersimpan untuk mendeteksi file ditambah/dihapus/diubah
 // sejak pemindaian terakhir — celah yang tidak ditutup preflight

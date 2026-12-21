@@ -343,7 +343,7 @@ function fail(source: string, error: string): PreflightResult {
   }
 }
 
-// Pemeriksa manifest ala plugin-scanner: hanya berlaku bila repo punya
+// Pemeriksa manifest paket: hanya berlaku bila repo punya
 // package.json di root (permukaan paket/plugin). Repo non-paket tidak
 // dihukum karena tidak punya license/readme — skor dinormalisasi ke
 // permukaan yang benar-benar ada.
@@ -410,10 +410,9 @@ function scanManifest(rootAbs: string, files: CodeFile[]): Finding[] {
   return findings
 }
 
-// Skor dua dimensi ala trust-scoring plugin scanner: quality dari
-// findings scan ini (deduction-based; permukaan yang tidak ada tidak
-// memberi penalti maupun bonus), trust dari provenans sumber semata
-// — keduanya sengaja tidak dicampur.
+// Skor dua dimensi: quality dari findings scan ini (deduction-based;
+// permukaan yang tidak ada tidak memberi penalti maupun bonus), trust
+// dari provenans sumber semata — keduanya sengaja tidak dicampur.
 function computeScores(
   counts: { high: number; medium: number; low: number },
   source: string,

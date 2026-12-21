@@ -66,8 +66,6 @@ terdaftar satu-satu.
 
 ### v0.12.0 — manifest scanner, trust scores, inventory drift, perbaikan loc/tokei (2026-12-20)
 
-Adopsi disiplin HOL Guard (plugin scanner) dan Rattle (kontrak presisi):
-
 - **Manifest scanner** di preflight: `manifest_name_invalid`,
   `manifest_version_invalid`, `manifest_path_missing` (path
   `main`/`exports`/dll yang dideklarasikan tidak ada), `missing_license`,
