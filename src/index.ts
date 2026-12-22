@@ -577,7 +577,7 @@ function buildTools(state: State) {
         ...(st.size > 10 * 1024 * 1024 ? { fix: "jalankan deployer_log_prune atau aktifkan logPruneMaxBytes" } : {}),
       })
     } catch {
-      checks.push({ name: "log_size", status: "warn", message: "ukuran log tidak terbaca" })
+      checks.push({ name: "log_size", status: "warn", message: "ukuran log tidak terbaca", fix: "log server belum ada di mesin ini — abaikan bila CI tanpa server hidup" })
     }
     const ok = !checks.some((c) => c.status === "fail")
     void ctx
