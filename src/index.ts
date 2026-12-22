@@ -47,7 +47,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode|inventaris|inventory|\bmanifest\b|drift\s+(plugin|file|paket))\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode|inventaris|inventory|\bmanifest\b|drift\s+(plugin|file|paket)|doctor|diagnosis|diagnosa|health\s*check|cek\s+kesehatan)\b/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
@@ -524,7 +524,67 @@ function buildTools(state: State) {
     return jsonResult({ ...buildInventory(resolved.abs, Array.isArray(baseline) ? baseline : undefined) })
   }
 
-  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight, loc, inventory }
+  const doctor = async (_input: any, ctx: any) => {
+    const checks: Array<{ name: string; status: "pass" | "warn" | "fail"; message: string; fix?: string }> = []
+    // 1) Beban skema plugin terpasang (audit yang sudah ada).
+    try {
+      const s = await auditSchemas({ configPath: undefined, pluginsDir: undefined, top: 5 })
+      const plugins = (s as any).plugins as Array<Record<string, unknown>> | undefined
+      if (!s.ok) {
+        checks.push({ name: "schema_audit", status: "fail", message: String((s as any).error ?? "audit skema gagal"), fix: "jalankan reviewer_schema_audit untuk detailnya" })
+      } else if (Array.isArray(plugins) && plugins.length === 0) {
+        checks.push({ name: "schema_plugins", status: "warn", message: "tidak ada plugin terdeteksi di config/plugins dir" })
+      } else {
+        const heaviest = (plugins ?? []).slice(0, 1)[0]
+        checks.push({
+          name: "schema_plugins",
+          status: "pass",
+          message: `${plugins?.length ?? 0} plugin terukur${heaviest ? `; terberat ${String(heaviest.id ?? heaviest.name ?? "?")}` : ""}`,
+        })
+      }
+    } catch (err) {
+      checks.push({ name: "schema_audit", status: "fail", message: err instanceof Error ? err.message : String(err), fix: "jalankan reviewer_schema_audit untuk detailnya" })
+    }
+    // 2) Log server: kegagalan muat plugin terbaru.
+    try {
+      const log = summarizeLogPath(undefined, 5)
+      if (!log.ok) {
+        checks.push({ name: "plugin_log", status: "warn", message: log.error ?? "log tidak terbaca", fix: "cek path log opencode di info sistem" })
+      } else if (log.failed_loads.length > 0) {
+        const top = log.failed_loads[0]
+        checks.push({
+          name: "plugin_log",
+          status: "fail",
+          message: `${top.count}x gagal muat: ${top.target}`,
+          fix: "lihat cause_sample di reviewer_log_summary, perbaiki entrypoint plugin itu",
+        })
+      } else {
+        checks.push({ name: "plugin_log", status: "pass", message: "tidak ada kegagalan muat plugin di log" })
+      }
+    } catch (err) {
+      checks.push({ name: "plugin_log", status: "warn", message: err instanceof Error ? err.message : String(err) })
+    }
+    // 3) Ukuran log (informasi; prune adalah wilayah deployer).
+    try {
+      const defaultPath = summarizeLogPath(undefined, 1)
+      const p = defaultPath.path
+      const st = fs.statSync(p)
+      const mb = Math.round((st.size / 1024 / 1024) * 10) / 10
+      checks.push({
+        name: "log_size",
+        status: st.size > 10 * 1024 * 1024 ? "warn" : "pass",
+        message: `opencode.log ${mb} MB`,
+        ...(st.size > 10 * 1024 * 1024 ? { fix: "jalankan deployer_log_prune atau aktifkan logPruneMaxBytes" } : {}),
+      })
+    } catch {
+      checks.push({ name: "log_size", status: "warn", message: "ukuran log tidak terbaca" })
+    }
+    const ok = !checks.some((c) => c.status === "fail")
+    void ctx
+    return jsonResult({ ok, checks })
+  }
+
+  return { scope, code, security, performance, database, style, report, record, variants, outline, refs, schemaAudit, logSummary, preflight, loc, inventory, doctor }
 }
 
 export default Plugin.define({
@@ -838,6 +898,20 @@ export default Plugin.define({
         },
         options: { namespace: "reviewer", codemode: true },
         execute: tools.inventory,
+      })
+      editor.add({
+        name: "doctor",
+        description:
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log, and log size. Each check reports PASS/WARN/FAIL with a concrete fix command where one applies. Read-only.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        output: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          additionalProperties: true,
+        },
+        options: { namespace: "reviewer", codemode: true },
+        execute: tools.doctor,
       })
       editor.add({
         name: "schema_audit",

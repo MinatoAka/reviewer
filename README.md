@@ -67,14 +67,14 @@ reviewer/
 ├── .github/workflows/ci.yml   CI: test + typecheck
 ├── docs/                      Dokumentasi lengkap (lihat bawah)
 ├── src/
-│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 16 tool
+│   ├── index.ts               Registrasi plugin, hook auto on/off, slash command, 17 tool
 │   ├── review.ts              Scope git, klasifikasi risiko, scanner statis, formatter proyek
 │   ├── store.ts               Penyimpanan temuan .reviewer/findings.json
 │   ├── preflight.ts           Saring repo di karantina sebelum diadopsi (clone/arisp tanpa eksekusi)
 │   └── loc.ts                 Statistik LOC per bahasa (biner tokei bila ada, native fallback)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      60 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift)
+├── test/reviewer.test.ts      61 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

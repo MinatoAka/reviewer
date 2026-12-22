@@ -113,7 +113,7 @@ function makeRepo(dir: string, files: Record<string, string>): string {
 const cf = (rel: string, content: string): CodeFile => ({ rel, content })
 
 describe("wiring + auto on/off (context hook)", () => {
-  test("enam belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
+  test("tujuh belas tool reviewer_* terdaftar; default plugin on, forceOn off", async () => {
     assert.equal(resolveOptions({}).enabled, true)
     assert.equal(resolveOptions({}).forceOn, false)
     const { defs, commands } = await loadPlugin(tempRoot())
@@ -122,6 +122,7 @@ describe("wiring + auto on/off (context hook)", () => {
       [
         "reviewer_code",
         "reviewer_database",
+        "reviewer_doctor",
         "reviewer_inventory",
         "reviewer_loc",
         "reviewer_log_summary",
@@ -562,6 +563,21 @@ describe("schema audit + log summary", () => {
     assert.equal(out.http_errors[0].url, "/api/rpc/otf/stats")
     assert.equal(out.http_errors[0].count, 2)
     assert.equal(out.plugin_loads[0].id, "/root/otf")
+  })
+
+  test("doctor: melaporkan pemeriksaan dengan fix, tetap read-only", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_doctor", {})
+    assert.equal(typeof out.ok, "boolean", JSON.stringify(out))
+    assert.ok(Array.isArray(out.checks) && out.checks.length >= 2, JSON.stringify(out.checks))
+    const names = out.checks.map((c: any) => c.name)
+    assert.ok(names.includes("schema_plugins") || names.includes("schema_audit"))
+    assert.ok(names.includes("plugin_log"))
+    for (const c of out.checks) {
+      assert.ok(["pass", "warn", "fail"].includes(c.status), JSON.stringify(c))
+      if (c.status !== "pass") assert.ok(typeof c.fix === "string" && c.fix.length > 0, JSON.stringify(c))
+    }
+    assert.equal(detectReviewIntent("tolong doctor ekosistem ini"), true)
   })
 })
 

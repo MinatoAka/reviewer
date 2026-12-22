@@ -105,3 +105,17 @@ pass 59, fail 0; typecheck bersih.
 
 Hasil suite penuh v0.13.0 (mesin pengembangan): tests 60, suites 15,
 pass 60, fail 0; typecheck bersih.
+
+### v0.14.0 — reviewer_doctor (2026-12-22)
+
+- Tool baru `reviewer_doctor` (tool ke-17): pemeriksaan kesehatan
+  ekosistem read-only — beban skema plugin terpasang, kegagalan muat
+  plugin di log server, dan ukuran opencode.log — masing-masing
+  berstatus pass/warn/fail dengan perintah perbaikan konkret bila
+  bukan pass. Menumpang `auditSchemas` dan `summarizeLogPath` yang
+  sudah ada; tidak ada panggilan jaringan baru.
+- Intent doctor/diagnosis/health-check ditambahkan ke
+  `detectReviewIntent`; tool terdaftar di daftar wiring (17 tool).
+
+Hasil suite penuh v0.14.0 (mesin pengembangan): tests 61, suites 15,
+pass 61, fail 0 (duration_ms 66979.524974); typecheck bersih.
