@@ -651,6 +651,26 @@ describe("scanner code/security/performance/style", () => {
     assert.deepEqual(files.map((f) => f.rel), ["a.go"])
   })
 
+  test("cache file reviewer: panggilan kedua memakai cache, edit file terbaca ulang", async () => {
+    const { clearFileCacheForTests } = await import("../src/review.ts")
+    clearFileCacheForTests()
+    const root = tempRoot()
+    const target = path.join(root, "a.go")
+    fs.writeFileSync(target, "package a // v1\n")
+    const first = collectCodeFiles(root, ["a.go"])
+    assert.equal(first.files.length, 1)
+    assert.match(first.files[0].content, /v1/)
+
+    // Isi diubah + mtime digeser eksplisit: cache tidak boleh basi.
+    fs.writeFileSync(target, "package a // v2 berubah\n")
+    const later = new Date(Date.now() + 5000)
+    fs.utimesSync(target, later, later)
+    const second = collectCodeFiles(root, ["a.go"])
+    assert.equal(second.files.length, 1)
+    assert.match(second.files[0].content, /v2 berubah/)
+    clearFileCacheForTests()
+  })
+
   test("scanDatabase menangkap DDL destruktif dan DELETE/UPDATE tanpa WHERE", () => {
     const files: CodeFile[] = [
       {

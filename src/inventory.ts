@@ -9,7 +9,8 @@ import * as path from "node:path"
 // (preflight menyaring repo baru; ini mengawasi yang sudah terpasang).
 // node_modules/.git/dist dilewati: churn dependensi bukan drift sumber.
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", ".next", ".cache", "vendor"])
+import { SKIP_DIRS } from "./review.ts"
+
 const MAX_FILES = 5000
 const MAX_HASH_BYTES = 10 * 1024 * 1024
 const MAX_DIFF_LIST = 100

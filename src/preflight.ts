@@ -20,7 +20,7 @@ import {
 // yang akan dibaca agent sebagai perintah — termasuk AGENTS.md
 // di root repo yang otomatis dimuat sesi berikutnya.
 
-const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "coverage", ".next", ".cache", "vendor"])
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", ".next", ".cache", ".nuxt", "vendor"])
 const SCAN_EXTS = new Set([
   ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
   ".py", ".go", ".java", ".kt", ".kts", ".rs", ".rb", ".php", ".cs",

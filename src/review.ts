@@ -625,7 +625,21 @@ export function classifyAreas(relPath: string): string[] {
   return areas.length ? areas : ["general"]
 }
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".nuxt", "coverage", "vendor"])
+// Himpunan skip kanonis SEMUA walker reviewer (inventory, loc,
+// preflight): union dari daftar per-modul sebelumnya supaya aturan
+// "direktori berat" tidak drift antar-file. Tambah nama di sini saja.
+// ".github" tetap masuk scan walau berawalan titik (cek pemakai).
+export const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "coverage",
+  ".next",
+  ".nuxt",
+  ".cache",
+  "vendor",
+])
 
 export async function reviewerScope(
   root: string,
@@ -754,6 +768,58 @@ const CODE_EXTS = new Set([
   ".swift", ".c", ".h", ".cpp", ".hpp", ".scala", ".sh", ".bash", ".sql",
 ])
 
+// --- cache konten file -----------------------------------------------------
+// Tool review dalam satu sesi (code → security → performance → style)
+// memanggil collectCodeFiles berulang atas file yang sama. Cache ini
+// menyimpan konten per path absolut dengan sidik (mtimeMs, size):
+// hit hanya bila keduanya sama persis, jadi edit file di antaranya
+// selalu terbaca ulang. Dibatasi 500 entri / 8 MB total; di luar itu
+// entri terlama (urutan insert) dibuang. Tanpa memori lintas proses.
+interface FileCacheEntry {
+  mtimeMs: number
+  size: number
+  content: string
+}
+const FILE_CACHE = new Map<string, FileCacheEntry>()
+const FILE_CACHE_MAX_ENTRIES = 500
+const FILE_CACHE_MAX_BYTES = 8 * 1024 * 1024
+let fileCacheBytes = 0
+
+export function clearFileCacheForTests(): void {
+  FILE_CACHE.clear()
+  fileCacheBytes = 0
+}
+
+function cacheGet(abs: string, st: fs.Stats): string | undefined {
+  const hit = FILE_CACHE.get(abs)
+  if (!hit) return undefined
+  if (hit.mtimeMs !== st.mtimeMs || hit.size !== st.size) {
+    FILE_CACHE.delete(abs)
+    fileCacheBytes -= hit.content.length
+    return undefined
+  }
+  // Segarkan urutan LRU: pindah ke akhir.
+  FILE_CACHE.delete(abs)
+  FILE_CACHE.set(abs, hit)
+  return hit.content
+}
+
+function cachePut(abs: string, st: fs.Stats, content: string): void {
+  const prev = FILE_CACHE.get(abs)
+  if (prev) {
+    FILE_CACHE.delete(abs)
+    fileCacheBytes -= prev.content.length
+  }
+  while (FILE_CACHE.size >= FILE_CACHE_MAX_ENTRIES || fileCacheBytes + content.length > FILE_CACHE_MAX_BYTES) {
+    const oldest = FILE_CACHE.entries().next().value
+    if (!oldest) break
+    fileCacheBytes -= oldest[1].content.length
+    FILE_CACHE.delete(oldest[0])
+  }
+  FILE_CACHE.set(abs, { mtimeMs: st.mtimeMs, size: st.size, content })
+  fileCacheBytes += content.length
+}
+
 export function collectCodeFiles(
   root: string | string[],
   relPaths: string[],
@@ -778,11 +844,18 @@ export function collectCodeFiles(
       try {
         const st = fs.statSync(resolved.abs)
         if (!st.isFile() || st.size > 1_000_000) continue
+        const cached = cacheGet(resolved.abs, st)
+        if (cached !== undefined) {
+          files.push({ rel: resolved.rel, content: cached })
+          break
+        }
         const buf = fs.readFileSync(resolved.abs)
         // Biner (byte NUL di awal file) dilewati seperti ripgrep —
         // membacanya sebagai teks hanya menghasilkan noise.
         if (buf.subarray(0, 8192).includes(0)) continue
-        files.push({ rel: resolved.rel, content: buf.toString("utf8") })
+        const content = buf.toString("utf8")
+        cachePut(resolved.abs, st, content)
+        files.push({ rel: resolved.rel, content })
         break
       } catch {}
     }

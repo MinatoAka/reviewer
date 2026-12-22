@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { findOnPath, resolveInside, runCapture } from "./review.ts"
+import { SKIP_DIRS, findOnPath, resolveInside, runCapture } from "./review.ts"
 
 // Statistik baris per bahasa (files/code/comments/blanks) ala tokei:
 // bila biner tokei tersedia dipakai untuk akurasi penuh (komentar
@@ -40,7 +40,6 @@ export interface LocResult {
 
 const MAX_FILES = 5000
 const MAX_FILE_BYTES = 1_000_000
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", ".next", ".cache"])
 
 const LANG_BY_EXT: Record<string, string> = {
   ".go": "Go",

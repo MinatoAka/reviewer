@@ -88,3 +88,20 @@ terdaftar satu-satu.
 
 Hasil suite penuh v0.12.0 (mesin pengembangan): tests 59, suites 15,
 pass 59, fail 0; typecheck bersih.
+
+### v0.13.0 — cache file bersama + walker skip kanonis (2026-12-22)
+
+- `collectCodeFiles` kini memakai cache konten per path absolut
+  dengan sidik (mtimeMs, size): panggilan berurutan dalam satu sesi
+  review (code → security → performance → style) tidak membaca ulang
+  file yang sama. Cache self-invalidating (edit file selalu terbaca
+  ulang — teruji dengan utimes eksplisit), dibatasi 500 entri /
+  8 MB dengan eviction LRU.
+- Daftar direktori skip direkonsiliasi jadi satu himpunan kanonis
+  `SKIP_DIRS` di `review.ts` (node_modules, .git, dist, build,
+  coverage, .next, .nuxt, .cache, vendor), dipakai bersama oleh
+  inventory, loc, dan preflight — tidak ada lagi drift antar-modul.
+  Handler `.github` tetap masuk scan pada jalur yang memerlukannya.
+
+Hasil suite penuh v0.13.0 (mesin pengembangan): tests 60, suites 15,
+pass 60, fail 0; typecheck bersih.
