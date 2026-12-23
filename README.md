@@ -54,6 +54,7 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan, instruksi propagasi diri, dan masalah manifest paket (nama/versi/license/path tak valid, `.env` terbawa). Verdict `blocked`/`warn`/`clean` plus skor quality & trust terpisah; karantina dihapus sesudahnya kecuali `keepQuarantine`. |
 | `reviewer_inventory` | Inventaris plugin/paket terpasang: sha256+ukuran per file sumber (node_modules dilewati) dengan digest keseluruhan; dengan baseline JSON, laporkan drift added/removed/changed sejak pemindaian terakhir. Read-only. |
 | `reviewer_log_summary` | Ringkas `opencode.log`: kegagalan muat plugin, URL HTTP error terbanyak, hitungan muat per plugin, run terbaru. |
+| `reviewer_doctor` | Pemeriksaan kesehatan instalasi (read-only): beban skema plugin, kegagalan muat di log, ukuran log, struktur `opencode.json` (pembaca JSONC toleran komentar/trailing comma; provider/model/plugin/MCP — termasuk nama key MCP terlarang), dan kelengkapan frontmatter skill terpasang. Tiap cek non-pass membawa `fix`. |
 | `reviewer_loc` | Statistik baris per bahasa (files/code/comments/blanks) ala tokei — biner tokei bila tersedia, penghitung native sadar-gitignore sebagai fallback; opsi daftar file terbesar. |
 
 Temuan tiap scanner tersimpan di `.reviewer/findings.json` dalam proyek
@@ -74,7 +75,7 @@ reviewer/
 │   └── loc.ts                 Statistik LOC per bahasa (biner tokei bila ada, native fallback)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      61 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor)
+├── test/reviewer.test.ts      65 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor + config-check)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

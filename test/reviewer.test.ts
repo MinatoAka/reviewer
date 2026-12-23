@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
+import { parseJsoncText, validateOpencodeConfig, validateSkills } from "../src/config-check.ts"
 import { parseTokeiJson } from "../src/loc.ts"
 import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
@@ -578,6 +579,67 @@ describe("schema audit + log summary", () => {
       if (c.status !== "pass") assert.ok(typeof c.fix === "string" && c.fix.length > 0, JSON.stringify(c))
     }
     assert.equal(detectReviewIntent("tolong doctor ekosistem ini"), true)
+  })
+
+  test("doctor: config_structure dan skills tercatat di checks", async () => {
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_doctor", {})
+    const names = out.checks.map((c: any) => c.name)
+    assert.ok(names.includes("config_structure"), JSON.stringify(names))
+    assert.ok(names.includes("skills"), JSON.stringify(names))
+  })
+})
+
+describe("config-check: JSONC toleran + struktur config + skill", () => {
+  test("parseJsoncText: komentar & trailing comma dibuang, isi string utuh", () => {
+    const text = `{
+      // komentar baris
+      "url": "https://contoh.id/path // bukan komentar",
+      /* blok */ "daftar": [1, 2,],
+      "obj": {"a": "b", },
+    }`
+    const v = parseJsoncText(text) as any
+    assert.equal(v.url, "https://contoh.id/path // bukan komentar")
+    assert.deepEqual(v.daftar, [1, 2])
+    assert.equal(v.obj.a, "b")
+  })
+
+  test("validateOpencodeConfig: $schema, npm kosong, nama MCP terlarang, field MCP asing", () => {
+    const issues = validateOpencodeConfig({
+      provider: { custom: { npm: "  ", options: { baseURL: "https://x.id" } } },
+      mcp: {
+        "@modelcontextprotocol/server-sequential-thinking": { type: "local", command: ["npx", "-y", "x"] },
+        bersih: { type: "local", command: ["y"], description: "tidak boleh ditulis", tags: ["ui"] },
+      },
+    })
+    assert.ok(issues.some((i) => i.path === "$schema" && i.level === "warning"))
+    assert.ok(issues.some((i) => i.path === "provider.custom.npm" && i.level === "error"))
+    assert.ok(issues.some((i) => i.path.startsWith("mcp.@modelcontextprotocol") && i.level === "error" && /sequential-thinking/.test(i.fix)))
+    assert.ok(issues.some((i) => i.path === "mcp.bersih" && i.level === "warning" && /description/.test(i.message)))
+    for (const i of issues) assert.ok(i.fix.length > 0, JSON.stringify(i))
+
+    // OAuth/env provider tanpa apiKey TIDAK boleh ditandai (beda dari OCCM).
+    const ok = validateOpencodeConfig({
+      $schema: "https://opencode.ai/config.json",
+      provider: { oauth: { npm: "@ai-sdk/openai", options: { baseURL: "https://x.id" } } },
+      mcp: { s1: { type: "remote", url: "https://mcp.x.id", enabled: true } },
+    })
+    assert.deepEqual(ok, [], JSON.stringify(ok))
+  })
+
+  test("validateSkills: skill lengkap lolos, frontmatter kurang dilaporkan", () => {
+    const base = tempRoot()
+    const mk = (name: string, content: string) => {
+      fs.mkdirSync(path.join(base, name), { recursive: true })
+      fs.writeFileSync(path.join(base, name, "SKILL.md"), content)
+    }
+    mk("lengkap", "---\nname: lengkap\ndescription: skill contoh yang lengkap\n---\n# Lengkap\n")
+    mk("kurang", "---\nname: kurang\n---\n# Kurang\n")
+    const r = validateSkills([base, path.join(base, "tidak-ada")])
+    assert.equal(r.found, 2)
+    assert.equal(r.issues.length, 1)
+    assert.match(r.issues[0].message, /description/)
+    assert.ok(r.issues[0].fix.length > 0)
   })
 })
 

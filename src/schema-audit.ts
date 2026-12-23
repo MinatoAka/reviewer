@@ -2,6 +2,7 @@ import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
+import { parseJsoncText } from "./config-check.ts"
 
 // Audit beban skema tool plugin terpasang: setup tiap plugin dijalankan
 // melawan stub context (registrasi saja, tidak ada tool dieksekusi),
@@ -52,7 +53,7 @@ export function discoverPluginDirs(
 ): Array<{ dir: string; source: string }> {
   const out = new Map<string, string>()
   try {
-    const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>
+    const cfg = parseJsoncText(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>
     const list = Array.isArray(cfg.plugins) ? cfg.plugins : []
     for (const e of list) {
       const raw =

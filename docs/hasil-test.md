@@ -119,3 +119,33 @@ pass 60, fail 0; typecheck bersih.
 
 Hasil suite penuh v0.14.0 (mesin pengembangan): tests 61, suites 15,
 pass 61, fail 0 (duration_ms 66979.524974); typecheck bersih.
+
+### v0.15.0 — config-check di doctor: JSONC toleran, struktur config, skill (2026-12-23)
+
+Adopsi konsep dari OpenCode Config Manager (OCCM), diselaraskan ke
+ekosistem ini (modul baru `src/config-check.ts`, tanpa dependensi
+baru; kode OCCM sendiri tidak dipakai — repo itu tanpa lisensi):
+
+- **Pembaca JSONC toleran** (`parseJsoncText`): strip komentar +
+  trailing comma dengan state-machine string-aware. Dipakai
+  `discoverPluginDirs` (sebelumnya `JSON.parse` ketat yang diam-diam
+  kehilangan daftar plugin config bila config berisi komentar) dan
+  cek doctor baru.
+- **Cek `config_structure`**: `$schema`, tipe/bentuk provider
+  (`npm` kosong, `baseURL` kosong, paket di luar `@ai-sdk/*` hanya
+  warning), entri `plugins`, nama key MCP terlarang (`@ / \ :`
+  spasi — kelas bug yang pernah membuat OpenCode gagal start) dan
+  field MCP non-standar. Sengaja konservatif: provider OAuth/env
+  tanpa `apiKey` **tidak** ditandai (beda dari OCCM).
+- **Cek `skills`**: discovery SKILL.md di lokasi standar
+  (`~/.config/opencode/skills`, `<proyek>/.opencode/skills`) +
+  validasi frontmatter `name`/`description`.
+
+Test baru: parser JSONC (string berisi `//` utuh), validator
+(kasus terlarang kena, config OAuth-valid bersih), skill fixtures,
+dan keberadaan dua cek baru di doctor. Verifikasi live smoke:
+config mesin ini lolos validator tanpa isu, skill terdeteksi 2
+tanpa masalah frontmatter.
+
+Hasil suite penuh v0.15.0 (mesin pengembangan): tests 65, suites 16,
+pass 65, fail 0 (duration_ms 74135.012576); typecheck bersih.

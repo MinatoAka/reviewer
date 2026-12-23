@@ -3,6 +3,7 @@ import { extractLatestUserText } from "./context-text.ts"
 
 export { extractLatestUserText }
 import * as fs from "node:fs"
+import * as path from "node:path"
 import {
   collectCodeFiles,
   compareVariants,
@@ -22,7 +23,8 @@ import {
   type Finding,
 } from "./review.ts"
 import { loadFindings, saveCategory } from "./store.ts"
-import { auditSchemas } from "./schema-audit.ts"
+import { auditSchemas, defaultConfigPaths } from "./schema-audit.ts"
+import { parseJsoncText, validateOpencodeConfig, validateSkills } from "./config-check.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
 import { summarizeLoc } from "./loc.ts"
@@ -578,6 +580,52 @@ function buildTools(state: State) {
       })
     } catch {
       checks.push({ name: "log_size", status: "warn", message: "ukuran log tidak terbaca", fix: "log server belum ada di mesin ini — abaikan bila CI tanpa server hidup" })
+    }
+    // 4) Struktur opencode.json (JSONC toleran komentar/trailing comma).
+    try {
+      const { configPath } = defaultConfigPaths()
+      const cfg = parseJsoncText(fs.readFileSync(configPath, "utf8"))
+      const issues = validateOpencodeConfig(cfg)
+      if (!issues.length) {
+        checks.push({ name: "config_structure", status: "pass", message: "struktur opencode.json valid (provider/model/mcp/plugin)" })
+      } else {
+        const first = issues[0]
+        checks.push({
+          name: "config_structure",
+          status: issues.some((i) => i.level === "error") ? "fail" : "warn",
+          message: `${issues.length} isu struktur config; pertama ${first.path}: ${first.message}`,
+          fix: first.fix,
+        })
+      }
+    } catch (err) {
+      checks.push({
+        name: "config_structure",
+        status: "warn",
+        message: `opencode.json tidak terbaca/terurai: ${err instanceof Error ? err.message : String(err)}`,
+        fix: "periksa path dan sintaks opencode.json (komentar/trailing comma ditoleransi pembaca JSONC doctor)",
+      })
+    }
+    // 5) Skill terpasang: frontmatter name/description wajib.
+    try {
+      const { configPath } = defaultConfigPaths()
+      const skills = validateSkills([path.join(path.dirname(configPath), "skills"), path.join(root, ".opencode/skills")])
+      if (!skills.issues.length) {
+        checks.push({ name: "skills", status: "pass", message: `${skills.found} skill terdeteksi, semua frontmatter lengkap` })
+      } else {
+        checks.push({
+          name: "skills",
+          status: "warn",
+          message: `${skills.found} skill terdeteksi; ${skills.issues.length} masalah frontmatter; pertama ${path.basename(path.dirname(skills.issues[0].path))}: ${skills.issues[0].message}`,
+          fix: skills.issues[0].fix,
+        })
+      }
+    } catch (err) {
+      checks.push({
+        name: "skills",
+        status: "warn",
+        message: err instanceof Error ? err.message : String(err),
+        fix: "periksa direktori skills standar (~/.config/opencode/skills dan <proyek>/.opencode/skills)",
+      })
     }
     const ok = !checks.some((c) => c.status === "fail")
     void ctx
