@@ -246,6 +246,34 @@ function scanSpecialFiles(files: CodeFile[]): Finding[] {
     if (hasB64 && hasExec) {
       findings.push({ file: f.rel, line: 1, severity: "high", type: "decode_and_exec", message: "decode base64 dan eksekusi dinamis dalam file yang sama — pola loader ter-obfuskasi" })
     }
+    // Korelasi stealer: credential store + kanal unggah dalam file yang
+    // sama (barisnya bisa terpisah-pisah agar lolos pola satu baris).
+    const hasCredPath = /(\.ssh[\/\\](id_rsa|id_ed25519|id_ecdsa|id_dsa)|\.aws[\/\\]credentials|auth\.json)/i.test(f.content)
+    const hasUpload = /\b(curl\b[^\n]*(-F\b|--data\b|-d\b|--upload-file)|wget\b[^\n]*--post-file|\bnc\s|upload|exfiltrat)/i.test(f.content)
+    if (hasCredPath && hasUpload && !findings.some((x) => x.file === f.rel && x.type === "credential_exfiltration")) {
+      findings.push({ file: f.rel, line: 1, severity: "high", type: "credential_exfiltration", message: "credential store (SSH key/credentials/auth.json) dan kanal unggah dalam file yang sama — pola stealer, JANGAN jalankan" })
+    }
+    // Korelasi wrapper dropper: unduh payload lalu bersih-bersih jejak.
+    const hasDownload = /\b(curl|wget)\b/i.test(f.content) && /(-o\s|--output\b|\/>|\/tmp\/)/.test(f.content)
+    const hasCleanup = /(\brm\s+-[a-z]*f?\s+[^\n]*(\/tmp\/|\$0|~\/\.cache)|\btrap\b[^\n]*\brm\b|\bshred\s|\bhistory\s+-c\b)/i.test(f.content)
+    if (hasDownload && hasCleanup) {
+      findings.push({ file: f.rel, line: 1, severity: "high", type: "payload_cleanup", message: "mengunduh payload dan menghapus jejak/file sementara dalam script yang sama — pola wrapper dropper, JANGAN jalankan" })
+    }
+    // Korelasi reverse shell multi-baris: socket + spawn shell (dup2 satu
+    // baris sudah ditangkap pola per-baris scanSecurity).
+    const hasSocket = /(socket\.socket|new\s+(net\.)?Socket\b|TcpStream::connect)/i.test(f.content)
+    const hasShellSpawn = /(os\.system\s*\([^)]*["']\s*(\/bin\/)?(ba)?sh|pty\.spawn\s*\(|exec[lvpe]*\s*\([^)]*["']\s*(\/bin\/)?(ba)?sh)/i.test(f.content)
+    if (hasSocket && hasShellSpawn && !/os\.dup2\s*\(/.test(f.content)) {
+      findings.push({ file: f.rel, line: 1, severity: "high", type: "reverse_shell_socket", message: "socket dan spawn shell dalam file yang sama — pola reverse shell multi-baris, JANGAN jalankan" })
+    }
+    // Korelasi wrapper self-deploy: salin diri sendiri + spawn detached
+    // tersembunyi di file yang sama (kasus nyata wrapper.js scam freelance).
+    const hasSelfCopy = /\b(copyFileSync|copyFile|cpSync)\s*\([^\n]*__filename|\bcp\b[^\n]*\$0/.test(f.content)
+    const hasDetachedHidden =
+      /\bdetached\s*:\s*true/.test(f.content) && /(windowsHide\s*:\s*true|stdio\s*:\s*"ignore")/.test(f.content)
+    if (hasSelfCopy && hasDetachedHidden) {
+      findings.push({ file: f.rel, line: 1, severity: "high", type: "self_deploy_wrapper", message: "script menyalin dirinya sendiri lalu men-spawn salinannya secara detached tersembunyi (stdio ignore/windowsHide) — pola wrapper persisten scam, JANGAN jalankan" })
+    }
     // Lifecycle script instalasi yang menjangkau jaringan/eksekusi.
     if (path.posix.basename(f.rel) === "package.json") {
       try {

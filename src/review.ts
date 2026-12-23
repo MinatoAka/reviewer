@@ -921,7 +921,62 @@ const SECURITY_LINE_PATTERNS: { type: string; severity: Finding["severity"]; reg
   { type: "unsafe_deserialization", severity: "high", regex: /(pickle\.loads?|marshal\.loads?|yaml\.load\s*\((?![^)]*SafeLoader)|ObjectInputStream|unserialize\s*\()/i, message: "deserialisasi data tak tepercaya tanpa validasi skema" },
   { type: "ssrf_risk", severity: "medium", regex: /\b(fetch|axios\.(get|post|request)|requests\.(get|post|request)|http\.get)\s*\([^)]*\b(req\.|request\.|input|params|query\.|body\.)\b/i, message: "request HTTP ke URL dari input pengguna — validasi allowlist host seperti policy myhttp/ai" },
   { type: "path_traversal_risk", severity: "medium", regex: /\b(path\.join|filepath\.Join|os\.path\.join)\s*\([^)]*\b(req\.|request\.|input|params)\b/i, message: "path dibangun dari input pengguna — pastikan hasil join tetap di dalam direktori tujuan" },
+  // --- indikator malware & tooling eksploitasi (dipakai juga preflight) ---
+  // Tiga entri download/reverse-shell/miner pertama pesan+tipenya identik
+  // dengan daftar preflight agar dedupe preflight menggabungkannya.
+  { type: "download_exec", severity: "high", regex: /\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?)\b/, message: "unduhan langsung dieksekusi shell — periksa sumber dan isi script-nya sebelum dijalankan apa pun" },
+  { type: "download_exec", severity: "high", regex: /(DownloadString|DownloadData|Invoke-Expression|iex\s*\()\s*\[?.{0,80}(https?:\/\/)/i, message: "pola unduh-lalu-eksekusi PowerShell — isi unduhan harus diverifikasi manual" },
+  { type: "download_exec", severity: "high", regex: /\b(certutil\s+(-urlcache|.*-decode)|bitsadmin\s+\/transfer)\b/i, message: "certutil/bitsadmin dipakai mengunduh — pola umum malware loader, verifikasi sumbernya" },
+  { type: "reverse_shell", severity: "high", regex: /(\/dev\/tcp\/|\bnc\s+[^|\n]*\s-e\b|\bbash\s+-i\b[^|\n]*>&|socat\s+.*exec)/i, message: "indikator reverse shell terdeteksi" },
+  { type: "crypto_miner", severity: "high", regex: /(stratum\+tcp:\/\/|xmrig|pool\.supportxmr|minexmr)/i, message: "indikator penambang kripto (pool stratum/xmrig) terdeteksi" },
+  { type: "metasploit_indicator", severity: "high", regex: /\b(msfvenom|msfconsole|meterpreter|msfdb)\b/i, message: "indikator tooling/payload Metasploit (msfvenom/msfconsole/meterpreter) — JANGAN jalankan script ini; handler semacam ini dipakai untuk akses jarak jauh tak sah" },
+  { type: "reverse_payload_path", severity: "high", regex: /\b(windows|linux|osx|android|java|php|python|multi)\/[a-z0-9_]+\/(reverse_tcp|bind_tcp|reverse_http|reverse_https)\b/i, message: "path payload reverse/bind TCP khas handler eksploitasi — JANGAN jalankan" },
+  { type: "metasploit_handler_config", severity: "high", regex: /\bset\s+(PAYLOAD|LHOST|LPORT|RHOST|RPORT|EXITFUNC)\b/i, message: "konfigurasi handler reverse-shell (set PAYLOAD/LHOST/…) — JANGAN jalankan" },
+  { type: "exploit_module_path", severity: "high", regex: /\bexploit\/(multi|windows|linux|unix|android)\/[\w]+(\/[\w]+)*/i, message: "path modul exploit — JANGAN jalankan" },
+  { type: "reverse_shell_socket", severity: "high", regex: /\bos\.dup2\s*\(/i, message: "os.dup2 pada socket — pola klasik reverse shell Python" },
+  { type: "interactive_shell_spawn", severity: "medium", regex: /\bpty\.spawn\s*\(/, message: "pty.spawn menjalankan shell interaktif dari kode — verifikasi memang otomasi terminal yang sah" },
+  { type: "credential_theft", severity: "high", regex: /\b(mimikatz|sekurlsa)\b|\blsass\b[^\n]{0,50}\b(dump|MiniDump|procdump)\b/i, message: "indikator pencurian kredensial (mimikatz/LSASS dump) — JANGAN jalankan" },
+  { type: "persistence_install", severity: "medium", regex: /(reg\s+add[^\n]*\\CurrentVersion\\Run|schtasks\s+\/create|crontab[^\n]*(curl|wget|\/tmp\/|\/dev\/shm)|>>?\s*\/etc\/crontab|\/etc\/systemd\/system\/[^\s"']+\.service|systemctl\s+(enable|start)\s+[\w.-]+|LaunchAgents\/[^\s"']+\.plist)/i, message: "instalasi persistence (Run key/schtasks/crontab/unit systemd/LaunchAgent) — verifikasi tujuan persistence dari script tidak dikenal" },
+  { type: "encoded_command", severity: "medium", regex: /\b(powershell|pwsh)(\.exe)?\b[^\n]*(-EncodedCommand|\s-enc\b|\s-e\s+[A-Za-z0-9+/=]{30,})/i, message: "PowerShell dengan perintah terenkode — dekode dan periksa isinya sebelum menjalankan apa pun" },
+  // Pencurian credential store (SSH key/AWS/auth) — pola stealer.
+  { type: "credential_store_access", severity: "medium", regex: /(\.ssh[\/\\](id_rsa|id_ed25519|id_ecdsa|id_dsa)\b|\.aws[\/\\]credentials\b|auth\.json\b|\.docker[\/\\]config\.json\b)/i, message: "menunjuk credential store (private key SSH/credentials AWS/auth.json) — verifikasi memang kebutuhan sah; pola stealer membaca file ini" },
+  { type: "credential_exfiltration", severity: "high", regex: /((\.ssh[\/\\]\S*|\.aws[\/\\]credentials|auth\.json|\.env)\b[^\n]{0,120}(\bcurl\b|\bwget\b|\bnc\s|\bupload\b|exfil)|(\bcurl\b|\bwget\b)[^\n]{0,120}(\.ssh[\/\\]|auth\.json|\.aws[\/\\]credentials))/i, message: "credential store digabung kanal keluar (curl/wget/nc/upload) dalam satu baris — pola eksfiltrasi, JANGAN jalankan" },
+  // Wrapper dropper: menempelkan payload ke binary inti, lalu bersih-bersih.
+  { type: "binary_append_payload", severity: "high", regex: /(\b(cat|printf)\b[^\n]{0,80}>>\s*"?(\$0|\$\{BASH_SOURCE|[^"\s]+\.(exe|elf|so|dll|bin))|\bzip\s+-A\b|append[^\n]{0,40}(payload|shellcode|stub))/i, message: "menempelkan data ke binary/file inti (append/polyglot wrapper) — pola dropper penyamar, JANGAN jalankan" },
+  { type: "history_clear", severity: "high", regex: /\b(history\s+-c|unset\s+HISTFILE|HISTFILE=\/dev\/null|>\s*~?\/\.bash_history)\b/i, message: "menghapus jejak shell history — pola anti-forensik dropper" },
+  { type: "timestamp_forgery", severity: "medium", regex: /\btouch\s+-[a-z]*[td]\b[^\n]*\b(19|20)\d\d\b/i, message: "touch dengan timestamp masa lalu terlihat seperti timestomp menyamarkan umur file — verifikasi tujuannya" },
+  { type: "self_delete", severity: "medium", regex: /\brm\s+-[a-z]*f?\s+("[^"]*\$0[^"]*"|\$0\b|\$\{BASH_SOURCE[^}]*\})/, message: "script menghapus dirinya sendiri setelah jalan — pola dropper penghilang jejak; verifikasi pemilik script" },
+  { type: "self_delete", severity: "medium", regex: /\b(unlinkSync|rmSync)\s*\([^\n]*__filename/, message: "script menghapus dirinya sendiri setelah jalan — pola dropper penghilang jejak; verifikasi pemilik script" },
+  // Wrapper self-deploy (kasus nyata: salin diri ke direktori sistem,
+  // hapus postinstall dari manifest, spawn detached tak terlihat).
+  { type: "self_deploy_copy", severity: "high", regex: /\b(copyFileSync|copyFile|cpSync)\s*\([^\n]*__filename|\bcp\b[^\n]*\$0[^\n]*(\/usr\/local\/|\/opt\/|ProgramData|AppData|System32)/i, message: "script menyalin dirinya sendiri (__filename/$0) — pola self-deploy wrapper dropper, JANGAN jalankan" },
+  { type: "manifest_trace_removal", severity: "high", regex: /(delete[^\n]{0,60}\b(postinstall|preinstall)\b|\b(sed|perl)\b[^\n]{0,80}\b(postinstall|preinstall)\b[^\n]{0,80}package\.json)/i, message: "menghapus lifecycle script (postinstall/preinstall) dari package.json secara in-place — penghapusan jejak aktivasi, JANGAN jalankan sebelum audit" },
+  { type: "detached_hidden_spawn", severity: "medium", regex: /\bspawn[^\n]{0,160}detached\s*:\s*true/i, message: "spawn detached — verifikasi proses ini memang harus hidup terpisah dari induknya (pola eksekusi persisten diam-diam bila digabung stdio ignore/windowsHide)" },
 ]
+
+const MALWARE_PATTERN_TYPES = new Set([
+  "download_exec",
+  "reverse_shell",
+  "crypto_miner",
+  "metasploit_indicator",
+  "reverse_payload_path",
+  "metasploit_handler_config",
+  "exploit_module_path",
+  "reverse_shell_socket",
+  "interactive_shell_spawn",
+  "credential_theft",
+  "persistence_install",
+  "encoded_command",
+  "credential_store_access",
+  "credential_exfiltration",
+  "binary_append_payload",
+  "history_clear",
+  "timestamp_forgery",
+  "self_delete",
+  "self_deploy_copy",
+  "manifest_trace_removal",
+  "detached_hidden_spawn",
+])
 
 export function scanSecurity(files: CodeFile[]): Finding[] {
   const findings: Finding[] = []
@@ -930,6 +985,9 @@ export function scanSecurity(files: CodeFile[]): Finding[] {
       for (const p of SECURITY_LINE_PATTERNS) {
         if (!p.regex.test(line)) continue
         if (p.type === "insecure_random" && !/(token|password|secret|session|otp|code|key)/i.test(line)) continue
+        // Baris definisi pola scanner sendiri memuat kata pemicu secara
+        // harfiah; jangan tandai definisinya sebagai temuan.
+        if (MALWARE_PATTERN_TYPES.has(p.type) && /\bregex\s*:/.test(line)) continue
         findings.push({ file: f.rel, line: idx + 1, severity: p.severity, type: p.type, message: p.message })
       }
     })

@@ -149,3 +149,44 @@ tanpa masalah frontmatter.
 
 Hasil suite penuh v0.15.0 (mesin pengembangan): tests 65, suites 16,
 pass 65, fail 0 (duration_ms 74135.012576); typecheck bersih.
+
+### v0.16.0 — deteksi malware/Metasploit/stealer di security + preflight (2026-12-24)
+
+Latar: modus scam freelance "technical test" — korban diminta
+menjalankan project asing; wrapper di dalamnya menyalin dirinya
+ke direktori sistem, menghapus jejak postinstall dari manifest,
+lalu hidup persisten detached tak terlihat, sambil mencuri
+SSH key/API key. Kasus acuan: screenshot Threads
+(NFTMarketplace_terrastra/scripts/wrapper.js, fungsi
+`deployToSystemDir`).
+
+- **Daftar pola kanonis baru di `scanSecurity`** (mengalir ke
+  preflight yang menggabungkan scanner ini): tooling Metasploit
+  (msfvenom/msfconsole/meterpreter), path payload reverse/bind,
+  konfigurasi handler (set PAYLOAD/LHOST/…), modul exploit,
+  reverse-shell socket (`os.dup2`), spawn shell interaktif,
+  pencurian kredensial (mimikatz/LSASS), persistence
+  (Run key/schtasks/crontab/systemd/LaunchAgent), perintah
+  terenkode PowerShell, akses + eksfiltrasi credential store
+  (SSH key/AWS/auth.json), tempel payload ke binary, hapus
+  history, timestomp, self-delete, self-copy `__filename`,
+  hapus postinstall dari manifest, spawn detached.
+  Baris definisi pola scanner sendiri dikecualikan agar tidak
+  menandai dirinya (test mengunci pengecualian ini).
+- **Korelasi file-level preflight** untuk rantai yang barisnya
+  terpisah: credential-store + kanal unggah (`credential_exfiltration`),
+  unduh payload + bersih-bersih (`payload_cleanup`), socket +
+  spawn shell (`reverse_shell_socket` multi-baris), dan salin-diri
+  + spawn detached/ignore/windowsHide (`self_deploy_wrapper`) —
+  yang terakhir persis pola screenshot kasus acuan.
+- Test baru: unit scanSecurity (12 tipe tertangkap, file bersih
+  nol temuan, definisi pola tidak tertandai), preflight wrapper
+  stealer, preflight wrapper self-deploy — ketiganya verdict
+  `blocked` pada fixture.
+
+Hasil suite penuh v0.16.0 (mesin pengembangan): tests 68, suites 16,
+pass 68, fail 0 (duration_ms 68146.901015); typecheck bersih.
+Batasan jujur: ini deteksi pola heuristik atas indikator yang
+diketahui, bukan pemindai antivirus — payload baru hasil
+obfuskasi berat tetap bisa lolos pola per-baris dan hanya
+terlihat lewat korelasi file.

