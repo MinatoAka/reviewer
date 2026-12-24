@@ -213,3 +213,22 @@ Smoke live: validator baru atas skill terpasang mesin ini
 memberikan found=2, issues=[] — tanpa false-positive.
 Suite: tests 69, pass 69, fail 0 (duration_ms 74975.638045);
 typecheck bersih.
+
+### v0.17.1 — pemicu intent reviewer lebih fleksibel (2026-12-25)
+
+- `detectReviewIntent` kini mengenali pola repo eksternal yang
+  sebelumnya luput: “cek/lihat repo/link/tautan/project ini”,
+  kata kerja cek/periksa/lihat diikuti URL dalam 80 karakter,
+  dan URL repo GitHub polos (`github.com/<owner>/<repo>`).
+  Inilah tepatnya frasa yang dipakai pemilik untuk meminta
+  pengecekan repo ("coba cek ini <url>") — sebelumnya tools
+  reviewer tidak menyala dan pengecekan berjalan lewat clone
+  langsung tanpa karantina.
+- Sengaja **tanpa whitelist pemilik** di kode: tools ini dibagikan
+  publik, dan jalan pintas berbasis akun di pemindai keamanan
+  adalah preseden buruk. Pengecualian repo akun pemilik hanya
+  hidup sebagai aturan workflow pribadi di memory pemilik,
+  bukan di kode yang terbit.
+
+Hasil suite penuh v0.17.1 (mesin pengembangan): tests 69, suites 16,
+pass 69, fail 0 (duration_ms 67853.971432); typecheck bersih.

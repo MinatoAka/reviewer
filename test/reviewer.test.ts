@@ -154,6 +154,12 @@ describe("wiring + auto on/off (context hook)", () => {
     assert.equal(detectReviewIntent("jalankan testnya"), false)
     assert.equal(detectReviewIntent("inventaris plugin yang terpasang"), true)
     assert.equal(detectReviewIntent("cek manifest paket ini"), true)
+    // Pemicu repo eksternal: "cek repo/link ini" dan URL GitHub polos.
+    assert.equal(detectReviewIntent("coba cek ini https://github.com/foo/bar"), true)
+    assert.equal(detectReviewIntent("lihat repo https://github.com/foo/bar ya"), true)
+    assert.equal(detectReviewIntent("https://github.com/foo/bar"), true)
+    assert.equal(detectReviewIntent("perbaiki bug di fungsi login"), false)
+    assert.equal(detectReviewIntent("jelaskan kode ini"), false)
   })
 
   test("extractLatestUserText membaca bagian teks dari berbagai bentuk pesan", () => {

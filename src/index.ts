@@ -49,7 +49,7 @@ export function resolveOptions(raw: Record<string, unknown> | undefined): Review
 }
 
 const REVIEW_INTENT =
-  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum)|periksa\s+(kode|perubahan)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode|inventaris|inventory|\bmanifest\b|drift\s+(plugin|file|paket)|doctor|diagnosis|diagnosa|health\s*check|cek\s+kesehatan)\b/i
+  /\b(review|reviewer|audit|periksa|teliti|pre[-\s]?release|sebelum\s+rilis|code\s+review|cek\s+(kode|perubahan|sebelum|ini|itu|dia|link|tautan|repo|repository|project|proyek|projek)|periksa\s+(kode|perubahan|ini|itu|repo|repository)|lihat\s+(repo|repository|project|proyek)|database|sqlite|migrasi|skema\s+(db|database)|preflight|clone|unduh\s+repo|loc|lines\s+of\s+code|ukuran\s+(kode|codebase)|statistik\s+kode|inventaris|inventory|\bmanifest\b|drift\s+(plugin|file|paket)|doctor|diagnosis|diagnosa|health\s*check|cek\s+kesehatan)\b|\b(cek|check|periksa|inspect|lihat)\b[^.?\n]{0,80}https?:\/\/|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/i
 
 export function detectReviewIntent(text: string): boolean {
   return REVIEW_INTENT.test(text)
