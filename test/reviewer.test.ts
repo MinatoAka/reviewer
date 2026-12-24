@@ -703,6 +703,37 @@ describe("config-check: JSONC toleran + struktur config + skill", () => {
     assert.match(r.issues[0].message, /description/)
     assert.ok(r.issues[0].fix.length > 0)
   })
+
+  test("validateSkills: aturan spesifikasi OpenCode V2 (nama, batas, key asing, boolean, YAML colon)", () => {
+    const base = tempRoot()
+    const mk = (dir: string, content: string) => {
+      fs.mkdirSync(path.join(base, dir), { recursive: true })
+      fs.writeFileSync(path.join(base, dir, "SKILL.md"), content)
+    }
+    const fm = (front: string) => `---\n${front}\n---\n# Isi\n`
+    mk("nama-jelek", fm("name: Nama_Jelek!\ndescription: deskripsi yang sah"))
+    mk("nama-hiphen", fm("name: a--b\ndescription: deskripsi yang sah"))
+    mk("nama-panjang", fm(`name: ${"a".repeat(65)}\ndescription: deskripsi yang sah`))
+    mk("desc-panjang", fm(`name: desc-panjang\ndescription: ${"x".repeat(1025)}`))
+    mk("desc-tanda", fm("name: desc-tanda\ndescription: pakai <tag> di sini"))
+    mk("colon", fm("name: colon\ndescription: catatan: penting sekali"))
+    mk("keyasing", fm("name: keyasing\ndescription: deskripsi yang sah\nfoo: bar"))
+    mk("booljelek", fm("name: booljelek\ndescription: deskripsi yang sah\ndisable-model-invocation: mungkin"))
+    mk("valid2", fm('name: valid-dua\ndescription: "dia: baik sekali"\nlicense: MIT\ncompatibility: opencode 2.x'))
+    const r = validateSkills([base])
+    assert.equal(r.found, 9, JSON.stringify(r.issues))
+    const byDir = (d: string) => r.issues.filter((i) => i.path.includes(`/${d}/`))
+    assert.ok(byDir("nama-jelek").some((i) => /tidak cocok/.test(i.message)), JSON.stringify(byDir("nama-jelek")))
+    assert.ok(byDir("nama-hiphen").some((i) => /hyphen/.test(i.message)), JSON.stringify(byDir("nama-hiphen")))
+    assert.ok(byDir("nama-panjang").some((i) => /64/.test(i.message)), JSON.stringify(byDir("nama-panjang")))
+    assert.ok(byDir("desc-panjang").some((i) => /1024/.test(i.message)), JSON.stringify(byDir("desc-panjang")))
+    assert.ok(byDir("desc-tanda").some((i) => /</.test(i.message)), JSON.stringify(byDir("desc-tanda")))
+    assert.ok(byDir("colon").some((i) => /YAML tidak valid/.test(i.message)), JSON.stringify(byDir("colon")))
+    assert.ok(byDir("keyasing").some((i) => /tak dikenal.*foo/.test(i.message)), JSON.stringify(byDir("keyasing")))
+    assert.ok(byDir("booljelek").some((i) => /disable-model-invocation/.test(i.message)), JSON.stringify(byDir("booljelek")))
+    assert.deepEqual(byDir("valid2"), [], "skill quoted-valid tidak boleh punya isu")
+    for (const i of r.issues) assert.ok(i.fix.length > 0, JSON.stringify(i))
+  })
 })
 
 describe("scope + klasifikasi risiko", () => {

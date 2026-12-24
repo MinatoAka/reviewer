@@ -190,3 +190,26 @@ Batasan jujur: ini deteksi pola heuristik atas indikator yang
 diketahui, bukan pemindai antivirus — payload baru hasil
 obfuskasi berat tetap bisa lolos pola per-baris dan hanya
 terlihat lewat korelasi file.
+
+### v0.17.0 — validasi skill mengikuti spesifikasi OpenCode V2 (2026-12-25)
+
+Terinspirasi validator skill-creator (adaptasi Anthropic,
+Apache-2.0; aturan diimplementasikan ulang, kode tidak disalin).
+Cek `skills` di doctor naik kelas dari “name/description ada” ke
+spesifikasi runtime:
+
+- Nama: hanya `[a-z0-9-]`, tanpa hyphen di ujung atau ganda, maks
+  64 karakter.
+- Deskripsi: maks 1024 karakter, tanpa `<`/`>`.
+- `compatibility` maks 500; key frontmatter di luar daftar yang
+  diizinkan dilaporkan; nilai `disable-model-invocation` dan
+  `metadata.opencode/autoinvoke` harus boolean-like yang dikenal
+  runtime (nilai lain diabaikan diam-diam oleh OpenCode).
+- Nilai tak-terquote yang mengandung `: ` atau diakhiri `:` =
+  YAML tidak valid yang membuat runtime membuang skill —
+  terdeteksi dengan hint mengutip nilai.
+
+Smoke live: validator baru atas skill terpasang mesin ini
+memberikan found=2, issues=[] — tanpa false-positive.
+Suite: tests 69, pass 69, fail 0 (duration_ms 74975.638045);
+typecheck bersih.

@@ -610,7 +610,7 @@ function buildTools(state: State) {
       const { configPath } = defaultConfigPaths()
       const skills = validateSkills([path.join(path.dirname(configPath), "skills"), path.join(root, ".opencode/skills")])
       if (!skills.issues.length) {
-        checks.push({ name: "skills", status: "pass", message: `${skills.found} skill terdeteksi, semua frontmatter lengkap` })
+        checks.push({ name: "skills", status: "pass", message: `${skills.found} skill terdeteksi, semua lolos validasi spesifikasi skill` })
       } else {
         checks.push({
           name: "skills",

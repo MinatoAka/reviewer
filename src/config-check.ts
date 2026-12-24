@@ -206,16 +206,40 @@ export interface SkillIssue {
   fix: string
 }
 
-function skillFrontmatterField(text: string, field: string): string {
-  if (!text.startsWith("---")) return ""
+const SKILL_ALLOWED_KEYS = new Set([
+  "name",
+  "description",
+  "license",
+  "allowed-tools",
+  "metadata",
+  "compatibility",
+  "disable-model-invocation",
+])
+
+const SKILL_BOOLEAN_LIKE = new Set(["true", "false", "yes", "no", "on", "off", "1", "0"])
+
+interface SkillFrontmatterEntry {
+  key: string
+  value: string
+  quoted: boolean
+}
+
+function parseSkillFrontmatter(textIn: string): { entries: SkillFrontmatterEntry[]; block: string } {
+  const text = textIn.replace(/\r\n/g, "\n")
+  if (!text.startsWith("---")) return { entries: [], block: "" }
   const end = text.indexOf("\n---", 3)
-  if (end < 0) return ""
+  if (end < 0) return { entries: [], block: "" }
   const block = text.slice(3, end)
+  const entries: SkillFrontmatterEntry[] = []
   for (const line of block.split("\n")) {
-    const m = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/)
-    if (m && m[1] === field) return m[2].trim().replace(/^["']|["']$/g, "")
+    const m = line.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/)
+    if (!m) continue
+    const raw = m[2].trim()
+    const quoted = raw.startsWith('"') || raw.startsWith("'")
+    const value = quoted && raw.length >= 2 && raw.endsWith(raw[0]) ? raw.slice(1, -1) : raw
+    entries.push({ key: m[1], value, quoted })
   }
-  return ""
+  return { entries, block }
 }
 
 export function validateSkills(dirs: string[]): { found: number; issues: SkillIssue[] } {
@@ -241,12 +265,78 @@ export function validateSkills(dirs: string[]): { found: number; issues: SkillIs
         continue
       }
       found++
-      if (!skillFrontmatterField(text, "name")) {
-        issues.push({ path: skillMd, message: `skill "${ent}" tidak punya frontmatter name`, fix: `tambahkan field name di frontmatter ${skillMd}` })
+      const push = (message: string, fix: string) => issues.push({ path: skillMd, message, fix })
+      const { entries: fm, block } = parseSkillFrontmatter(text)
+      const byKey = new Map(fm.map((e) => [e.key, e]))
+      const get = (k: string) => byKey.get(k)?.value ?? ""
+
+      if (!get("name")) {
+        push(`skill "${ent}" tidak punya frontmatter name`, `tambahkan field name di frontmatter ${skillMd}`)
       }
-      if (!skillFrontmatterField(text, "description")) {
-        issues.push({ path: skillMd, message: `skill "${ent}" tidak punya frontmatter description`, fix: `tambahkan field description di frontmatter ${skillMd} (dipakai untuk pemilihan skill)` })
+      if (!get("description")) {
+        push(`skill "${ent}" tidak punya frontmatter description`, `tambahkan field description di frontmatter ${skillMd} (dipakai untuk pemilihan skill)`)
       }
+
+      // Nilai tak-terquote berisi ": " atau diakhiri ":" adalah YAML tak
+      // valid — runtime OpenCode membuang skill semacam itu diam-diam.
+      for (const e of fm) {
+        if (!e.quoted && (/:[ \t]/.test(e.value) || e.value.endsWith(":"))) {
+          push(
+            `skill "${ent}": nilai frontmatter '${e.key}' mengandung ": " tanpa kutip (YAML tidak valid, skill akan dibuang runtime)`,
+            `kutip nilai ${e.key} di frontmatter ${skillMd}, mis. ${e.key}: "teks anda di sini"`,
+          )
+        }
+      }
+
+      const unknownKeys = [...byKey.keys()].filter((k) => /^[a-z][a-z0-9_-]*$/.test(k) && !SKILL_ALLOWED_KEYS.has(k)).sort()
+      if (unknownKeys.length) {
+        push(
+          `skill "${ent}" punya key frontmatter tak dikenal: ${unknownKeys.join(", ")}`,
+          `hapus key ${unknownKeys.join(", ")} dari ${skillMd} (yang diizinkan: ${[...SKILL_ALLOWED_KEYS].sort().join(", ")})`,
+        )
+      }
+
+      const name = get("name")
+      if (name) {
+        if (!/^[a-z0-9-]+$/.test(name)) {
+          push(`skill "${ent}": name "${name}" tidak cocok ^[a-z0-9-]+$`, `gunakan hanya huruf kecil, angka, dan hyphen pada name di ${skillMd}`)
+        }
+        if (name.startsWith("-") || name.endsWith("-") || name.includes("--")) {
+          push(`skill "${ent}": name "${name}" tidak boleh diawali/diakhiri hyphen atau mengandung "--"`, `rapikan name di ${skillMd} menjadi satu rangkaian hyphen tunggal`)
+        }
+        if (name.length > 64) {
+          push(`skill "${ent}": name ${name.length} karakter melebihi maks 64`, `persingkat name di ${skillMd} menjadi maks 64 karakter`)
+        }
+      }
+
+      const description = get("description")
+      if (description) {
+        if (description.includes("<") || description.includes(">")) {
+          push(`skill "${ent}": description mengandung < atau >`, `hapus karakter < > dari description di ${skillMd}`)
+        }
+        if (description.length > 1024) {
+          push(`skill "${ent}": description ${description.length} karakter melebihi maks 1024`, `persingkat description di ${skillMd} menjadi maks 1024 karakter`)
+        }
+      }
+
+      const compatibility = get("compatibility")
+      if (compatibility && compatibility.trim().length > 500) {
+        push(`skill "${ent}": compatibility ${compatibility.trim().length} karakter melebihi maks 500`, `persingkat compatibility di ${skillMd}`)
+      }
+
+      const booleanCheck = (fieldLabel: string, rawValue: string | undefined) => {
+        if (rawValue === undefined) return
+        const v = rawValue.trim().toLowerCase()
+        if (!SKILL_BOOLEAN_LIKE.has(v)) {
+          push(
+            `skill "${ent}": nilai ${fieldLabel} "${rawValue.trim()}" bukan boolean yang dikenal runtime (true/false/yes/no/on/off/1/0) — nilai lain diabaikan diam-diam`,
+            `set ${fieldLabel} menjadi true atau false di ${skillMd}`,
+          )
+        }
+      }
+      if (byKey.has("disable-model-invocation")) booleanCheck("disable-model-invocation", byKey.get("disable-model-invocation")?.value)
+      const autoinvoke = block.match(/opencode\/autoinvoke\s*:\s*([^\s,}]+)/)
+      if (autoinvoke) booleanCheck("metadata.opencode/autoinvoke", autoinvoke[1].replace(/^["']|["']$/g, ""))
     }
   }
   return { found, issues }
