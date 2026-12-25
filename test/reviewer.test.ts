@@ -654,6 +654,23 @@ describe("schema audit + log summary", () => {
     assert.equal(aktif.in_latest_run, true, JSON.stringify(aktif))
   })
 
+  test("log_summary: failed_loads_total menjumlah semua kejadian sebelum pemotongan top", async () => {
+    const logPath = path.join(tempRoot(), "opencode.log")
+    const lines: string[] = []
+    for (let i = 0; i < 7; i++) {
+      lines.push(`timestamp=2026-12-19T09:0${i}:00.000Z level=WARN run=run1 message="failed to load plugin" target=/root/p${i} cause="Cause([Die(boom${i})])" role=server`)
+    }
+    lines.push('timestamp=2026-12-19T09:10:00.000Z level=WARN run=run1 message="failed to load plugin" target=/root/p0 cause="Cause([Die(boom0)])" role=server')
+    fs.writeFileSync(logPath, lines.join("\n"))
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_log_summary", { path: logPath, top: 5 })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.failed_loads.length, 5)
+    assert.equal(out.failed_loads[0].target, "/root/p0")
+    assert.equal(out.failed_loads[0].count, 2)
+    assert.equal(out.failed_loads_total, 8)
+  })
+
   test("doctor: melaporkan pemeriksaan dengan fix, tetap read-only", async () => {
     const { call } = await loadPlugin(tempRoot())
     const out = await call("reviewer_doctor", {})

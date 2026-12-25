@@ -549,7 +549,7 @@ function buildTools(state: State) {
     }
     // 2) Log server: kegagalan muat plugin terbaru.
     try {
-      const log = summarizeLogPath(undefined, 5)
+      const log = summarizeLogPath(undefined, 50)
       if (!log.ok) {
         checks.push({ name: "plugin_log", status: "warn", message: log.error ?? "log tidak terbaca", fix: "cek path log opencode di info sistem" })
       } else if (log.failed_loads.some((f) => f.in_latest_run)) {
@@ -561,7 +561,7 @@ function buildTools(state: State) {
           fix: "lihat cause_sample di reviewer_log_summary, perbaiki entrypoint plugin itu",
         })
       } else if (log.failed_loads.length > 0) {
-        const total = log.failed_loads.reduce((s, f) => s + f.count, 0)
+        const total = log.failed_loads_total
         checks.push({
           name: "plugin_log",
           status: "warn",

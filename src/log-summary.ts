@@ -32,6 +32,8 @@ export interface LogSummaryResult {
   lines: number
   latest_run?: string
   failed_loads: FailedLoad[]
+  /** total semua kejadian failed-load di log, sebelum pemotongan top-N */
+  failed_loads_total: number
   http_errors: HttpErrorRow[]
   plugin_loads: Array<{ id: string; count: number }>
   error?: string
@@ -107,6 +109,7 @@ export function parseOpencodeLog(text: string, topN = 10): Omit<LogSummaryResult
   // latest_run baru diketahui di akhir parse; in_latest_run dihitung dari
   // himpunan run yang tercatat per baris kegagalan. Tanpa run= sama sekali
   // di log, semua kegagalan dianggap run aktif (fail-closed untuk doctor).
+  const failedTotal = [...failed.values()].reduce((s, r) => s + r.count, 0)
   const failedLoads = [...failed.values()]
     .map(({ runs, ...row }) => ({ ...row, in_latest_run: latestRun ? runs.has(latestRun) : true }))
     .sort((a, b) => b.count - a.count)
@@ -116,6 +119,7 @@ export function parseOpencodeLog(text: string, topN = 10): Omit<LogSummaryResult
     lines: lines.length,
     latest_run: latestRun || undefined,
     failed_loads: failedLoads,
+    failed_loads_total: failedTotal,
     http_errors: [...httpErrors.values()].sort((a, b) => b.count - a.count).slice(0, cap),
     plugin_loads: [...loads.entries()]
       .map(([id, count]) => ({ id, count }))
@@ -134,6 +138,7 @@ export function summarizeLogPath(rawPath: string | undefined, topN = 10): LogSum
       path: abs,
       lines: 0,
       failed_loads: [],
+      failed_loads_total: 0,
       http_errors: [],
       plugin_loads: [],
       error: "path log harus file .log di dalam home/tmpdir",
@@ -149,6 +154,7 @@ export function summarizeLogPath(rawPath: string | undefined, topN = 10): LogSum
       path: abs,
       lines: 0,
       failed_loads: [],
+      failed_loads_total: 0,
       http_errors: [],
       plugin_loads: [],
       error: `log tidak ditemukan: ${abs}`,

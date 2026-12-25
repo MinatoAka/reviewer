@@ -254,3 +254,19 @@ pass 69, fail 0 (duration_ms 67853.971432); typecheck bersih.
 
 Hasil suite penuh v0.17.2 (mesin pengembangan): tests 70, suites 16,
 pass 70, fail 0 (duration_ms 74831.793826); typecheck bersih.
+
+## v0.17.3 — total kegagalan historis di doctor akurat
+
+- Parser log kini mengembalikan `failed_loads_total`: total semua
+  kejadian failed-load sebelum pemotongan top-N. Pesan warn historis
+  doctor memakainya langsung — sebelumnya doctor menjumlah baris
+  hasil slice (top 5) sehingga totalnya kurang dari isi log
+  sebenarnya (29x dari total 31x pada log mesin pengembangan).
+- Doctor meminta top=50 (maksimum parser) baca log, agar deteksi
+  kegagalan di run aktif juga tak bisa lolos dari pemotongan
+  bila grupnya banyak.
+- Test baru: fixture 7 grup dengan top=5 membuktikan slice 5 baris
+  tetapi total tetap 8 kejadian.
+
+Hasil suite penuh v0.17.3 (mesin pengembangan): tests 71, suites 16,
+pass 71, fail 0 (duration_ms 97212.285796); typecheck bersih.
