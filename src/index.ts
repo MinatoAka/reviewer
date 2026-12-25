@@ -541,7 +541,7 @@ function buildTools(state: State) {
         checks.push({
           name: "schema_plugins",
           status: "pass",
-          message: `${plugins?.length ?? 0} plugin terukur${heaviest ? `; terberat ${String(heaviest.id ?? heaviest.name ?? "?")}` : ""}`,
+          message: `${plugins?.length ?? 0} plugin terukur${heaviest ? `; terberat ${String(heaviest.plugin ?? heaviest.id ?? heaviest.name ?? "?")}` : ""}`,
         })
       }
     } catch (err) {
@@ -552,13 +552,21 @@ function buildTools(state: State) {
       const log = summarizeLogPath(undefined, 5)
       if (!log.ok) {
         checks.push({ name: "plugin_log", status: "warn", message: log.error ?? "log tidak terbaca", fix: "cek path log opencode di info sistem" })
-      } else if (log.failed_loads.length > 0) {
-        const top = log.failed_loads[0]
+      } else if (log.failed_loads.some((f) => f.in_latest_run)) {
+        const top = log.failed_loads.find((f) => f.in_latest_run) ?? log.failed_loads[0]
         checks.push({
           name: "plugin_log",
           status: "fail",
-          message: `${top.count}x gagal muat: ${top.target}`,
+          message: `${top.count}x gagal muat di run aktif ${log.latest_run ?? "?"}: ${top.target}`,
           fix: "lihat cause_sample di reviewer_log_summary, perbaiki entrypoint plugin itu",
+        })
+      } else if (log.failed_loads.length > 0) {
+        const total = log.failed_loads.reduce((s, f) => s + f.count, 0)
+        checks.push({
+          name: "plugin_log",
+          status: "warn",
+          message: `${total}x gagal muat historis (run sebelum ${log.latest_run ?? "terakhir"}), 0 di run aktif`,
+          fix: "abaikan bila sudah teratasi; reviewer_log_summary tetap menampilkan detail historisnya",
         })
       } else {
         checks.push({ name: "plugin_log", status: "pass", message: "tidak ada kegagalan muat plugin di log" })

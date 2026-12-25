@@ -232,3 +232,25 @@ typecheck bersih.
 
 Hasil suite penuh v0.17.1 (mesin pengembangan): tests 69, suites 16,
 pass 69, fail 0 (duration_ms 67853.971432); typecheck bersih.
+
+## v0.17.2 — doctor hanya fail untuk kegagalan muat di run aktif
+
+- `plugin_log` kini di-scope ke run terakhir yang tercatat di log:
+  kegagalan historis dari run lama turun menjadi `warn`, hanya
+  kegagalan di run aktif yang `fail`. Sebelumnya satu kegagalan lama
+  membuat doctor fail permanen sampai log terpotong. Bila log sama
+  sekali tak punya penanda run, semua kegagalan dianggap run aktif
+  (fail-closed).
+- Parser log mencatat run asal tiap kegagalan (`in_latest_run`,
+  `last_run`), dan regex `cause` kini tahan kutip-escape (`\"`)
+  sehingga nama file penyebab build error tidak terpotong lagi —
+  sebelumnya regex berhenti di kutip-escape pertama.
+- Pesan beban skema doctor membaca field `plugin` dari schema-audit;
+  sebelumnya membaca `id`/`name` yang tidak pernah ada, sehingga
+  selalu tertulis “terberat ?”.
+- Test baru: fixture dua run membuktikan pemisahan historis vs run
+  aktif dan cause berkutip-escape terbaca utuh; assertion terberat
+  ditambahkan ke test doctor yang ada.
+
+Hasil suite penuh v0.17.2 (mesin pengembangan): tests 70, suites 16,
+pass 70, fail 0 (duration_ms 74831.793826); typecheck bersih.

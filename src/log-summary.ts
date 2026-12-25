@@ -12,6 +12,10 @@ export interface FailedLoad {
   count: number
   cause_sample: string
   last_seen: string
+  /** true bila kegagalan ini juga terjadi di run terakhir yang tercatat di log */
+  in_latest_run: boolean
+  /** run tempat kejadian terakhir kegagalan ini */
+  last_run?: string
 }
 
 export interface HttpErrorRow {
@@ -49,7 +53,7 @@ function field(line: string, key: string): string {
 export function parseOpencodeLog(text: string, topN = 10): Omit<LogSummaryResult, "ok" | "path"> {
   const cap = Math.min(50, Math.max(1, Math.round(topN)))
   const lines = text.split("\n")
-  const failed = new Map<string, FailedLoad>()
+  const failed = new Map<string, FailedLoad & { runs: Set<string> }>()
   const httpErrors = new Map<string, HttpErrorRow>()
   const loads = new Map<string, number>()
   let latestRun = ""
@@ -62,12 +66,18 @@ export function parseOpencodeLog(text: string, topN = 10): Omit<LogSummaryResult
 
     if (line.includes("failed to load plugin")) {
       const target = field(line, "target") || "?"
-      const causeMatch = line.match(/cause="([^"]*)/)
-      const cause = (causeMatch?.[1] ?? "").slice(0, 160)
+      // cause di-escape log dengan \" di dalamnya; regex harus tahan
+      // kutip-escape, kalau tidak nama file penyebab terpotong sebelum terbaca.
+      const causeMatch = line.match(/cause="((?:[^"\\]|\\.)*)"/)
+      const cause = (causeMatch?.[1] ?? "").replace(/\\"/g, '"').slice(0, 160)
       const key = `${target}|${cause.slice(0, 80)}`
-      const row = failed.get(key) ?? { target, count: 0, cause_sample: cause, last_seen: ts }
+      const row = failed.get(key) ?? { target, count: 0, cause_sample: cause, last_seen: ts, in_latest_run: false, runs: new Set<string>() }
       row.count++
       row.last_seen = ts
+      if (run) {
+        row.runs.add(run)
+        row.last_run = run
+      }
       failed.set(key, row)
       continue
     }
@@ -94,10 +104,18 @@ export function parseOpencodeLog(text: string, topN = 10): Omit<LogSummaryResult
     }
   }
 
+  // latest_run baru diketahui di akhir parse; in_latest_run dihitung dari
+  // himpunan run yang tercatat per baris kegagalan. Tanpa run= sama sekali
+  // di log, semua kegagalan dianggap run aktif (fail-closed untuk doctor).
+  const failedLoads = [...failed.values()]
+    .map(({ runs, ...row }) => ({ ...row, in_latest_run: latestRun ? runs.has(latestRun) : true }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, cap)
+
   return {
     lines: lines.length,
     latest_run: latestRun || undefined,
-    failed_loads: [...failed.values()].sort((a, b) => b.count - a.count).slice(0, cap),
+    failed_loads: failedLoads,
     http_errors: [...httpErrors.values()].sort((a, b) => b.count - a.count).slice(0, cap),
     plugin_loads: [...loads.entries()]
       .map(([id, count]) => ({ id, count }))

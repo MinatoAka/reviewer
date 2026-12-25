@@ -634,6 +634,26 @@ describe("schema audit + log summary", () => {
     assert.equal(out.plugin_loads[0].id, "/root/otf")
   })
 
+  test("log_summary: kegagalan historis vs run aktif terpisah; cause berkutip-escape terbaca utuh", async () => {
+    const logPath = path.join(tempRoot(), "opencode.log")
+    const lines = [
+      'timestamp=2026-12-19T22:30:55.025Z level=WARN run=runLama message="failed to load plugin" target=/root/reviewer cause="Cause([Die(AggregateError: 3 errors building \\"/root/reviewer/src/loc.ts\\")])" role=server',
+      'timestamp=2026-12-25T18:42:48.563Z level=INFO run=runBaru msg="loading plugin" id=/root/memory role=server',
+      'timestamp=2026-12-25T18:43:00.000Z level=WARN run=runBaru message="failed to load plugin" target=/root/memory cause="Cause([Die(BuildMessage: boom)])" role=server',
+    ]
+    fs.writeFileSync(logPath, lines.join("\n"))
+    const { call } = await loadPlugin(tempRoot())
+    const out = await call("reviewer_log_summary", { path: logPath })
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.latest_run, "runBaru")
+    const historis = out.failed_loads.find((f: any) => f.target === "/root/reviewer")
+    const aktif = out.failed_loads.find((f: any) => f.target === "/root/memory")
+    assert.equal(historis.in_latest_run, false, JSON.stringify(historis))
+    assert.equal(historis.last_run, "runLama")
+    assert.match(historis.cause_sample, /building "\/root\/reviewer\/src\/loc\.ts"/)
+    assert.equal(aktif.in_latest_run, true, JSON.stringify(aktif))
+  })
+
   test("doctor: melaporkan pemeriksaan dengan fix, tetap read-only", async () => {
     const { call } = await loadPlugin(tempRoot())
     const out = await call("reviewer_doctor", {})
@@ -642,6 +662,10 @@ describe("schema audit + log summary", () => {
     const names = out.checks.map((c: any) => c.name)
     assert.ok(names.includes("schema_plugins") || names.includes("schema_audit"))
     assert.ok(names.includes("plugin_log"))
+    const schemaCheck = out.checks.find((c: any) => c.name === "schema_plugins")
+    if (schemaCheck && schemaCheck.message.includes("terberat")) {
+      assert.ok(!schemaCheck.message.includes("terberat ?"), schemaCheck.message)
+    }
     for (const c of out.checks) {
       assert.ok(["pass", "warn", "fail"].includes(c.status), JSON.stringify(c))
       if (c.status !== "pass") assert.ok(typeof c.fix === "string" && c.fix.length > 0, JSON.stringify(c))
