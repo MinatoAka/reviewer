@@ -307,7 +307,9 @@ rentang barisnya — sebagai pengganti membaca file ratusan baris ke
 konteks. Go diparse penuh: `func` dan method (termasuk receiver dan
 generics `[T any]`), `type struct/interface`, dan alias type, lengkap
 dengan baris akhir bloknya. Python via indentasi; JS/TS dkk. via pola
-deklarasi umum. Output dibatasi 200 deklarasi (`truncated` bila lebih).
+deklarasi umum. Output dibatasi 200 deklarasi (`truncated` bila lebih). Tiap deklarasi
+berbentuk `{kind, name, signature, line, end_line}` — nomor barisnya ada
+di `line`/`end_line` (bukan `start`/`end`).
 
 ### `reviewer_refs` `{symbol, path?, includeTests?}` → `{ok, symbol, scope, files_scanned, occurrences}`
 
