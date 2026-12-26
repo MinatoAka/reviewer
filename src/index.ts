@@ -4,6 +4,7 @@ import { extractLatestUserText } from "./context-text.ts"
 export { extractLatestUserText }
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { execFileSync } from "node:child_process"
 import {
   collectCodeFiles,
   compareVariants,
@@ -529,6 +530,7 @@ function buildTools(state: State) {
 
   const doctor = async (_input: any, ctx: any) => {
     const checks: Array<{ name: string; status: "pass" | "warn" | "fail"; message: string; fix?: string }> = []
+    let measuredDirs: string[] = []
     // 1) Beban skema plugin terpasang (audit yang sudah ada).
     try {
       const s = await auditSchemas({ configPath: undefined, pluginsDir: undefined, top: 5 })
@@ -544,6 +546,7 @@ function buildTools(state: State) {
           status: "pass",
           message: `${plugins?.length ?? 0} plugin terukur${heaviest ? `; terberat ${String(heaviest.plugin ?? heaviest.id ?? heaviest.name ?? "?")}` : ""}`,
         })
+        measuredDirs = (plugins ?? []).map((p) => String(p.dir ?? "")).filter(Boolean)
       }
     } catch (err) {
       checks.push({ name: "schema_audit", status: "fail", message: err instanceof Error ? err.message : String(err), fix: "jalankan reviewer_schema_audit untuk detailnya" })
@@ -659,6 +662,61 @@ function buildTools(state: State) {
       }
     } catch (err) {
       checks.push({ name: "scanner_selftest", status: "warn", message: err instanceof Error ? err.message : String(err) })
+    }
+    // 7) Konsistensi versi: package.json vs tag remote terbaru per plugin terpasang.
+    try {
+      const problems: string[] = []
+      const unknown: string[] = []
+      for (const dir of measuredDirs) {
+        let pkgVersion = ""
+        try {
+          pkgVersion = String(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version ?? "")
+        } catch {}
+        if (!pkgVersion) continue
+        let tags: string[] = []
+        try {
+          const out = execFileSync("git", ["-C", dir, "ls-remote", "--tags", "origin"], {
+            encoding: "utf8",
+            timeout: 20000,
+            stdio: ["ignore", "pipe", "ignore"],
+          })
+          tags = out
+            .split("\n")
+            .map((l) => l.split("\t")[1]?.replace("refs/tags/", "") ?? "")
+            .filter((t) => /^v\d+\.\d+\.\d+$/.test(t))
+        } catch {
+          unknown.push(path.basename(dir))
+          continue
+        }
+        if (!tags.length) {
+          unknown.push(path.basename(dir))
+          continue
+        }
+        const maxTag = tags
+          .map((t) => t.slice(1).split(".").map(Number))
+          .sort((a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2])[0]
+          .join(".")
+        if (maxTag !== pkgVersion) problems.push(`${path.basename(dir)} paket ${pkgVersion} vs tag ${maxTag}`)
+      }
+      if (problems.length) {
+        checks.push({
+          name: "version_consistency",
+          status: "warn",
+          message: `versi paket/tag tidak sinkron: ${problems.join("; ")}`,
+          fix: "buat GitHub Release/tag untuk versi paket terbaru, atau turunkan versi paket ke tag terakhir",
+        })
+      } else if (unknown.length) {
+        checks.push({
+          name: "version_consistency",
+          status: "warn",
+          message: `tag remote tidak terbaca untuk: ${unknown.join(", ")}`,
+          fix: "periksa jaringan/kredensial git lalu jalankan doctor lagi",
+        })
+      } else {
+        checks.push({ name: "version_consistency", status: "pass", message: `versi paket = tag remote terbaru di ${measuredDirs.length} plugin terpasang` })
+      }
+    } catch (err) {
+      checks.push({ name: "version_consistency", status: "warn", message: err instanceof Error ? err.message : String(err) })
     }
     const ok = !checks.some((c) => c.status === "fail")
     void ctx
@@ -984,7 +1042,7 @@ export default Plugin.define({
       editor.add({
         name: "doctor",
         description:
-          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, and a planted-fixture scanner selftest. Each check reports PASS/WARN/FAIL with a concrete fix command where one applies. Read-only.",
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, and package/tag version consistency. Each check reports PASS/WARN/FAIL with a concrete fix command where one applies. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",

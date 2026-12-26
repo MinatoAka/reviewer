@@ -19,6 +19,7 @@ export interface ToolSchemaRow {
 export interface PluginSchemaAudit {
   plugin: string
   dir: string
+  version?: string
   tools: number
   total_chars: number
   approx_tokens: number
@@ -227,9 +228,15 @@ async function measurePluginDir(
     captured = await captureTools(entry, { enabled: true })
   }
   const m = measureTools(captured.tools, captured.coreSet, topN)
+  let version: string | undefined
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")) as { version?: unknown }
+    if (typeof pkg.version === "string" && pkg.version.trim()) version = pkg.version.trim()
+  } catch {}
   const audit: PluginSchemaAudit = {
     plugin: pluginNameOf(dir),
     dir,
+    ...(version ? { version } : {}),
     tools: captured.tools.length,
     total_chars: m.totalChars,
     approx_tokens: approxTokens(m.totalChars),

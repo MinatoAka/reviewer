@@ -324,3 +324,19 @@ pass 74, fail 0 (duration_ms 64830.204298); typecheck bersih.
 
 Hasil suite penuh v0.20.0 (mesin pengembangan): tests 74, suites 16,
 pass 74, fail 0 (duration_ms 67919.829714); typecheck bersih.
+
+## v0.21.0 — doctor: konsistensi versi paket/tag + versi di schema audit
+
+- Schema audit kini melaporkan `version` paket tiap plugin terpasang
+  (dari package.json di dir plugin) di samping hitungan tool-nya.
+- `reviewer_doctor` mendapat cek `version_consistency`: versi paket
+  dibandingkan terhadap tag remote terbaru (`git ls-remote --tags`)
+  per plugin — ketidaksesuaian = warn dengan saran rilis/tag, tag tak
+  terbaca = warn (bukan fail), sinkron = pass. Tidak ada perbaikan
+  yang diterapkan otomatis.
+- Test yang ada diperluas: versi fixture terpropagasi di schema audit,
+  dan doctor melaporkan cek konsistensi tanpa fail (jumlah test
+  tetap 74).
+
+Hasil suite penuh v0.21.0 (mesin pengembangan): tests 74, suites 16,
+pass 74, fail 0 (duration_ms 80528.57273); typecheck bersih.

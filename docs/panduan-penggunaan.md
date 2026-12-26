@@ -331,6 +331,17 @@ tersimpan sama sekali → `ok:false` + penjelasan menjalankan scanner
 dulu. Hasil report inilah yang layak dibaca sebelum
 `deployer_check_release`.
 
+### `reviewer_doctor` — pemeriksaan kesehatan ekosistem
+
+Read-only. Ceknya: beban skema plugin terpasang (termasuk versi paket
+dan porsi always-on builder), kegagalan muat plugin pada run aktif
+(historis = warn dengan total persis), ukuran log, struktur
+`opencode.json`, spesifikasi skill, selftest scanner (fixture
+tertanam wajib tertangkap, fixture bersih wajib lolos), dan
+konsistensi versi paket vs tag remote terbaru tiap plugin
+(ketidaksesuaian = warn dengan saran rilis/tag; tag tak terbaca =
+warn, bukan fail).
+
 ## Workflow yang disarankan
 
 1. Minta review dengan kata kunci (atau `/review-on`) — tool muncul.

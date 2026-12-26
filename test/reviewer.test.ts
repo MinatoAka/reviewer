@@ -582,7 +582,7 @@ describe("schema audit + log summary", () => {
     fs.mkdirSync(path.join(pluginDir, "src"), { recursive: true })
     fs.writeFileSync(
       path.join(pluginDir, "package.json"),
-      JSON.stringify({ name: "fake-plugin", exports: { ".": "./src/index.ts" } }),
+      JSON.stringify({ name: "fake-plugin", version: "1.2.3", exports: { ".": "./src/index.ts" } }),
     )
     fs.writeFileSync(
       path.join(pluginDir, "src", "index.ts"),
@@ -609,6 +609,7 @@ describe("schema audit + log summary", () => {
     assert.equal(fake.top[0].name, "fake_heavy")
     assert.ok(fake.total_chars > 900)
     assert.ok(fake.approx_tokens > 200)
+    assert.equal(fake.version, "1.2.3")
   })
 
   test("schema_audit jatuh ke repo sumber bila clone discovery tanpa node_modules", async () => {
@@ -733,6 +734,8 @@ describe("schema audit + log summary", () => {
     assert.ok(names.includes("plugin_log"))
     const selftest = out.checks.find((c: any) => c.name === "scanner_selftest")
     assert.equal(selftest?.status, "pass", JSON.stringify(selftest))
+    const versionConsistency = out.checks.find((c: any) => c.name === "version_consistency")
+    assert.ok(versionConsistency && versionConsistency.status !== "fail", JSON.stringify(versionConsistency))
     const schemaCheck = out.checks.find((c: any) => c.name === "schema_plugins")
     if (schemaCheck && schemaCheck.message.includes("terberat")) {
       assert.ok(!schemaCheck.message.includes("terberat ?"), schemaCheck.message)
