@@ -731,6 +731,8 @@ describe("schema audit + log summary", () => {
     const names = out.checks.map((c: any) => c.name)
     assert.ok(names.includes("schema_plugins") || names.includes("schema_audit"))
     assert.ok(names.includes("plugin_log"))
+    const selftest = out.checks.find((c: any) => c.name === "scanner_selftest")
+    assert.equal(selftest?.status, "pass", JSON.stringify(selftest))
     const schemaCheck = out.checks.find((c: any) => c.name === "schema_plugins")
     if (schemaCheck && schemaCheck.message.includes("terberat")) {
       assert.ok(!schemaCheck.message.includes("terberat ?"), schemaCheck.message)

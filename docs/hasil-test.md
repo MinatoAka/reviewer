@@ -310,3 +310,17 @@ pass 73, fail 0 (duration_ms 128097.646201); typecheck bersih.
 
 Hasil suite penuh v0.19.0 (mesin pengembangan): tests 74, suites 16,
 pass 74, fail 0 (duration_ms 64830.204298); typecheck bersih.
+
+## v0.20.0 — doctor scanner_selftest: fixture tertanam wajib tertangkap
+
+- `reviewer_doctor` kini mencakup cek `scanner_selftest`: tiga pola
+  tertanam (deserialisasi tak aman, SQLi konkatenasi,
+  unduh-eksekusi) harus tertangkap scanner asli dan fixture bersih
+  harus lolos — bukti detektor hidup, bukan skema mati. Kegagalan
+  membawa daftar pola yang hilang + saran pemulihan; tidak ada
+  perbaikan yang diterapkan otomatis.
+- Assertion selftest ditambahkan ke test doctor yang ada (jumlah
+  test tetap 74).
+
+Hasil suite penuh v0.20.0 (mesin pengembangan): tests 74, suites 16,
+pass 74, fail 0 (duration_ms 67919.829714); typecheck bersih.

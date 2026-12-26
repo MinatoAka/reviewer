@@ -1,6 +1,6 @@
 {
   "name": "opencode-reviewer",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "Reviewer tools untuk OpenCode: scope diff + area risiko, scanner code/security/performance/style, dan laporan gerbang pre-release. Auto on/off per niat review.",
   "type": "module",
   "license": "MIT",
