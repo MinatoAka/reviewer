@@ -270,3 +270,28 @@ pass 70, fail 0 (duration_ms 74831.793826); typecheck bersih.
 
 Hasil suite penuh v0.17.3 (mesin pengembangan): tests 71, suites 16,
 pass 71, fail 0 (duration_ms 97212.285796); typecheck bersih.
+
+## v0.18.0 — isi submodule ikut ter-scan + dekode anti-obfuscation + limitations eksplisit
+
+- Poin 2 (submodule): isi submodule kini di-clone manual terpisah
+  di dalam karantina (depth 1, `--no-recurse-submodules`, URL
+  allowlist https/http/git atau path lokal untuk superproject
+  lokal, path tujuan wajib di dalam pohon repo) lalu file-file-nya
+  discan dengan temuan berprefix path submodule. Submodule
+  bertingkat, URL ssh/skema lain, dan kegagalan clone menjadi
+  temuan + entri `limitations`, bukan diam-diam lolos. Dapat
+  dimatikan dengan `scanSubmodules:false`.
+- Poin 3 (obfuscation): lapisan normalisasi baru `scanObfuscation`
+  mendekode token base64, escape hex/unicode, dan literal hasil
+  string-concatenation, lalu mencocokkan pola eksekusi kuat pada
+  teks hasil normalisasi — hanya melapor bila pola itu tidak ada
+  di teks asli (`obfuscated_payload`, high), plus indikator sedang
+  bila hasil dekode mengalir ke eval/exec. Base64 jinak tanpa pola
+  berbahaya tidak ditandai.
+- Transparansi batas scan: hasil preflight kini membawa
+  `limitations` (scan terpotong, submodule tak ter-scan + alasannya,
+  token dekode terpotong) dan `files_scanned` mencakup file
+  submodule yang ikut discan.
+
+Hasil suite penuh v0.18.0 (mesin pengembangan): tests 73, suites 16,
+pass 73, fail 0 (duration_ms 128097.646201); typecheck bersih.

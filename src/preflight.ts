@@ -293,6 +293,118 @@ function scanSpecialFiles(files: CodeFile[]): Finding[] {
   return findings
 }
 
+const OBFUSCATED_EXEC_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: "unduh-lalu-eksekusi shell", regex: /\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?)\b/i },
+  { label: "unduh-lalu-eksekusi PowerShell", regex: /(DownloadString|DownloadData|Invoke-Expression|iex\s*\()\s*\[?.{0,80}(https?:\/\/)/i },
+  { label: "reverse shell", regex: /(\/dev\/tcp\/|\bnc\s+[^|\n]*\s-e\b|\bbash\s+-i\b[^|\n]*>&|socat\s+.*exec)/i },
+  { label: "unduhan certutil/bitsadmin", regex: /\b(certutil\s+(-urlcache|.*-decode)|bitsadmin\s+\/transfer)\b/i },
+]
+
+function decodePrintableRatio(text: string): number {
+  if (!text) return 0
+  let good = 0
+  for (const ch of text) {
+    const c = ch.codePointAt(0) ?? 0
+    if (c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) good++
+    else if (c >= 128 && ch !== "\uFFFD") good++
+  }
+  return good / text.length
+}
+
+/**
+ * Lapisan anti-obfuscation untuk gerbang masuk: normalisasi teks
+ * (dekode token base64, escape hex/unicode, gabung literal string
+ * hasil concatenation) lalu cocokkan pola eksekusi kuat pada teks
+ * hasil normalisasi. Hanya dilaporkan bila pola itu TIDAK muncul di
+ * teks asli — temuan teks polos tetap wilayah scanner biasa, jadi
+ * lapisan ini murni menambah, tidak menggandakan.
+ */
+function scanObfuscation(files: CodeFile[]): { findings: Finding[]; capped: boolean } {
+  const findings: Finding[] = []
+  let capped = false
+  for (const f of files) {
+    const variants: Array<{ kind: string; text: string; line: number }> = []
+    const seenTok = new Set<string>()
+    let tokCount = 0
+    const b64re = /[A-Za-z0-9+/=_-]{24,}/g
+    let m: RegExpExecArray | null
+    while ((m = b64re.exec(f.content)) !== null) {
+      const tok = m[0]
+      if (seenTok.has(tok)) continue
+      seenTok.add(tok)
+      if (tokCount >= 20) {
+        capped = true
+        break
+      }
+      let decoded = ""
+      try {
+        decoded = Buffer.from(tok.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8")
+      } catch {
+        continue
+      }
+      if (decoded.length < 12 || decodePrintableRatio(decoded) < 0.85) continue
+      tokCount++
+      variants.push({ kind: "base64", text: decoded, line: f.content.slice(0, m.index).split("\n").length })
+    }
+    if ((f.content.match(/\\x[0-9a-fA-F]{2}/g)?.length ?? 0) >= 4) {
+      variants.push({
+        kind: "hex-escape",
+        text: f.content.replace(/\\x([0-9a-fA-F]{2})/g, (_m: string, h: string) => String.fromCharCode(parseInt(h, 16))),
+        line: 1,
+      })
+    }
+    if ((f.content.match(/\\u[0-9a-fA-F]{4}/g)?.length ?? 0) >= 4) {
+      variants.push({
+        kind: "unicode-escape",
+        text: f.content.replace(/\\u([0-9a-fA-F]{4})/g, (_m: string, h: string) => String.fromCharCode(parseInt(h, 16))),
+        line: 1,
+      })
+    }
+    let joined = f.content
+    let joins = 0
+    for (let pass = 0; pass < 5; pass++) {
+      const next = joined.replace(/(["'])([^"'\n]*)\1\s*\+\s*(["'])([^"'\n]*)\3/g, (_m: string, _q1: string, a: string, _q3: string, b: string) => {
+        joins++
+        return JSON.stringify(a + b)
+      })
+      if (next === joined) break
+      joined = next
+    }
+    if (joins > 0) variants.push({ kind: "string-concat", text: joined, line: 1 })
+
+    let flaggedPayload = false
+    for (const v of variants) {
+      for (const p of OBFUSCATED_EXEC_PATTERNS) {
+        if (!p.regex.test(v.text)) continue
+        if (p.regex.test(f.content)) continue
+        const hit = v.text.match(p.regex)
+        flaggedPayload = true
+        findings.push({
+          file: f.rel,
+          line: v.line,
+          severity: "high",
+          type: "obfuscated_payload",
+          message: `payload ter-obfuscasi (${v.kind}) mengandung pola ${p.label}: "${(hit?.[0] ?? "").replace(/\s+/g, " ").slice(0, 100)}" — JANGAN jalankan`,
+        })
+      }
+    }
+    if (
+      !flaggedPayload &&
+      variants.length > 0 &&
+      /\b(eval\s*\(|new\s+Function\s*\(|exec\s*\(|execSync\s*\()/i.test(f.content)
+    ) {
+      findings.push({
+        file: f.rel,
+        line: 1,
+        severity: "medium",
+        type: "obfuscation_indicator",
+        message: "file memakai dekode (base64/escape/concat) yang mengalir ke eksekusi — periksa isinya sebelum menjalankan apa pun",
+      })
+    }
+  }
+  return { findings, capped }
+}
+
 function scanWorkflows(files: CodeFile[]): Finding[] {
   const findings: Finding[] = []
   const shaPin = /^[0-9a-f]{40}$/i
@@ -330,6 +442,8 @@ export interface PreflightInput {
   path?: string
   ref?: string
   keepQuarantine?: boolean
+  /** Clone (depth 1, URL allowlist) dan scan isi submodule juga. Default true. */
+  scanSubmodules?: boolean
 }
 
 export interface PreflightScores {
@@ -349,6 +463,8 @@ export interface PreflightResult {
   findings: Finding[]
   symlinks_escaping: SymlinkHit[]
   submodules: SubmoduleInfo[]
+  /** Keterbatasan scan yang dinyatakan eksplisit (submodule tak ter-scan, scan terpotong, dst.) */
+  limitations?: string[]
   instruction_files: string[]
   scores: PreflightScores
   quarantine_dir?: string
@@ -475,6 +591,27 @@ function computeScores(
   return { quality_score: quality, quality_grade: grade, trust_score: Math.min(100, trust), provenance }
 }
 
+/** Resolusi sumber clone submodule: hanya URL remote allowlist atau path lokal superproject lokal. */
+function resolveSubmoduleSource(smUrl: string, superUrl: string, scanRoot: string, isArchive: boolean): string | undefined {
+  if (smUrl.startsWith("-") || /\s/.test(smUrl)) return undefined
+  if (/^[\w.-]+@[\w.-]+:/.test(smUrl)) return undefined // scp-like (ssh): butuh kredensial, tidak discan otomatis
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(smUrl)
+  if (superUrl) {
+    if (/^(https?|git):\/\//i.test(smUrl)) return smUrl
+    if (hasScheme) return undefined // ssh/file/skema lain: tidak discan otomatis
+    try {
+      return new URL(smUrl, superUrl).toString()
+    } catch {
+      return undefined
+    }
+  }
+  if (isArchive) {
+    return /^(https?|git):\/\//i.test(smUrl) ? smUrl : undefined
+  }
+  if (hasScheme) return undefined
+  return path.resolve(scanRoot, smUrl)
+}
+
 function validateRef(ref: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) && !ref.includes("..")
 }
@@ -579,6 +716,7 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
 
     const { files, symlinks, truncated } = collectForScan(scanRoot)
     const submodules = parseGitmodules(scanRoot)
+    const obf = scanObfuscation(files)
     const findings: Finding[] = [
       ...scanCode(files),
       ...scanSecurity(files),
@@ -587,19 +725,114 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
       ...scanSpecialFiles(files),
       ...scanWorkflows(files),
       ...scanManifest(scanRoot, files),
+      ...obf.findings,
     ]
+    const limitations: string[] = []
+    if (truncated) limitations.push("scan utama terpotong batas 2500 file — sebagian file tidak discan")
+    if (obf.capped) limitations.push("dekode obfuscation melewati batas 20 token per file — sebagian token tidak terdekode")
+    let subFilesScanned = 0
     for (const s of symlinks) {
       findings.push({ file: s.file, line: 1, severity: "high", type: "symlink_escape", message: `symlink keluar pohon repo -> ${s.target}` })
     }
-    for (const sm of submodules) {
-      const risky = sm.url.startsWith("file://") || sm.url.startsWith("-")
-      findings.push({
-        file: sm.path,
-        line: 1,
-        severity: risky ? "high" : "medium",
-        type: "submodule_url",
-        message: `submodule ${sm.path} dari ${sm.url}${risky ? " — URL lokal/flag berbahaya, jangan init" : ""}`,
-      })
+    const scanSubs = input.scanSubmodules !== false
+    const MAX_SUBMODULE_SCAN = 10
+    for (let idx = 0; idx < submodules.length; idx++) {
+      const sm = submodules[idx]
+      const pushUrlFinding = (severity: Finding["severity"], message: string) =>
+        findings.push({ file: sm.path, line: 1, severity, type: "submodule_url", message })
+      if (!isInside(scanRoot, path.resolve(scanRoot, sm.path))) {
+        pushUrlFinding("high", `submodule ${sm.path} path-nya keluar pohon repo — jangan init`)
+        limitations.push(`submodule ${sm.path} tidak discan: path keluar pohon repo`)
+        continue
+      }
+      if (sm.url.startsWith("file://") || sm.url.startsWith("-")) {
+        pushUrlFinding("high", `submodule ${sm.path} dari ${sm.url} — URL lokal/flag berbahaya, jangan init`)
+        limitations.push(`submodule ${sm.path} tidak discan: URL lokal/flag berbahaya`)
+        continue
+      }
+      if (!scanSubs) {
+        pushUrlFinding("medium", `submodule ${sm.path} dari ${sm.url} tidak discan (scanSubmodules mati)`)
+        limitations.push(`submodule ${sm.path} tidak discan (scanSubmodules mati)`)
+        continue
+      }
+      if (idx >= MAX_SUBMODULE_SCAN) {
+        pushUrlFinding("medium", `submodule ${sm.path} dari ${sm.url} melewati batas scan ${MAX_SUBMODULE_SCAN} submodule`)
+        limitations.push(`submodule ${sm.path} tidak discan: melewati batas ${MAX_SUBMODULE_SCAN} submodule`)
+        continue
+      }
+      const resolved = resolveSubmoduleSource(sm.url, url, scanRoot, isArchive)
+      if (!resolved) {
+        pushUrlFinding("medium", `submodule ${sm.path} dari ${sm.url} tidak discan otomatis (URL ssh/skema tidak didukung) — audit manual sebelum init`)
+        limitations.push(`submodule ${sm.path} tidak discan: URL tidak didukung untuk scan otomatis`)
+        continue
+      }
+      const subDest = fs.mkdtempSync(path.join(os.tmpdir(), "reviewer-sub-"))
+      try {
+        const cloned = await runCapture({
+          program: "git",
+          args: ["clone", "--no-checkout", "--depth", "1", "--no-recurse-submodules", "--", resolved, subDest],
+          cwd: os.tmpdir(),
+          timeoutMs: 120000,
+          signal,
+          maxOutputChars: 200_000,
+        })
+        if (cloned.spawnError || cloned.code !== 0) {
+          const why = cloned.spawnError ?? `exit ${cloned.code}: ${cloned.output.slice(-200)}`
+          pushUrlFinding("medium", `submodule ${sm.path} gagal discan dari ${resolved}: ${why}`)
+          limitations.push(`submodule ${sm.path} tidak discan: clone gagal (${cloned.spawnError ?? "exit " + cloned.code})`)
+          continue
+        }
+        const co = await runCapture({
+          program: "git",
+          args: ["-C", subDest, "checkout", "-f", "HEAD"],
+          cwd: os.tmpdir(),
+          timeoutMs: 120000,
+          signal,
+          maxOutputChars: 200_000,
+        })
+        if (co.spawnError || co.code !== 0) {
+          pushUrlFinding("medium", `submodule ${sm.path} gagal di-checkout untuk scan: ${co.spawnError ?? "exit " + co.code}`)
+          limitations.push(`submodule ${sm.path} tidak discan: checkout gagal`)
+          continue
+        }
+        const sub = collectForScan(subDest)
+        const prefixed = sub.files.map((f) => ({ rel: `${sm.path}/${f.rel}`, content: f.content }))
+        subFilesScanned += prefixed.length
+        if (sub.truncated) limitations.push(`scan submodule ${sm.path} terpotong batas file`)
+        const subObf = scanObfuscation(prefixed)
+        findings.push(
+          ...scanCode(prefixed),
+          ...scanSecurity(prefixed),
+          ...scanPerformance(prefixed),
+          ...scanDatabase(prefixed),
+          ...scanSpecialFiles(prefixed),
+          ...scanWorkflows(prefixed),
+          ...subObf.findings,
+        )
+        if (subObf.capped) limitations.push(`dekode obfuscation submodule ${sm.path} melewati batas token per file`)
+        const nested = parseGitmodules(subDest)
+        if (nested.length > 0) {
+          findings.push({
+            file: sm.path,
+            line: 1,
+            severity: "medium",
+            type: "submodule_nested",
+            message: `submodule ${sm.path} memuat ${nested.length} submodule bertingkat yang tidak discan (kedalaman scan 1) — audit manual`,
+          })
+          limitations.push(`submodule bertingkat di ${sm.path} (${nested.length}) tidak discan`)
+        }
+        findings.push({
+          file: sm.path,
+          line: 1,
+          severity: "low",
+          type: "submodule_scanned",
+          message: `submodule ${sm.path} discan dari ${resolved} (${prefixed.length} file)`,
+        })
+      } finally {
+        try {
+          fs.rmSync(subDest, { recursive: true, force: true })
+        } catch {}
+      }
     }
     const instructionFiles = files
       .map((f) => f.rel)
@@ -623,8 +856,9 @@ export async function preflightScan(input: PreflightInput, signal?: AbortSignal)
       ok: true,
       verdict: counts.high > 0 ? "blocked" : counts.medium > 0 ? "warn" : "clean",
       source,
-      files_scanned: files.length,
+      files_scanned: files.length + subFilesScanned,
       ...(truncated ? { truncated: true } : {}),
+      ...(limitations.length ? { limitations } : {}),
       counts,
       findings: deduped.slice(0, MAX_FINDINGS_OUT),
       symlinks_escaping: symlinks,

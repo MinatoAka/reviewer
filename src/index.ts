@@ -483,6 +483,7 @@ function buildTools(state: State) {
         path: typeof input?.path === "string" ? input.path : undefined,
         ref: typeof input?.ref === "string" ? input.ref : undefined,
         keepQuarantine: input?.keepQuarantine === true,
+        scanSubmodules: typeof input?.scanSubmodules === "boolean" ? input.scanSubmodules : undefined,
       },
       ctx?.signal,
     )
@@ -893,7 +894,7 @@ export default Plugin.define({
       editor.add({
         name: "preflight",
         description:
-          "Preflight-screen a repo before adopting it: fetch into a tmp quarantine without executing anything (git clone --no-checkout, or local dir/archive), then scan for planted-malware patterns (download-exec, decode+exec, reverse shells), prompt injection in docs, escaping symlinks, risky submodules, unsafe workflows, lifecycle install scripts, and manifest problems (invalid/missing name/version/license, declared paths that do not exist, stray .env files). Verdict blocked/warn/clean plus separate quality and trust scores; quarantine is deleted unless keepQuarantine.",
+          "Preflight-screen a repo before adopting it: fetch into a tmp quarantine without executing anything (git clone --no-checkout, or local dir/archive), then scan for planted-malware patterns (download-exec, decode+exec, reverse shells), prompt injection in docs, escaping symlinks, risky submodules, unsafe workflows, lifecycle install scripts, and manifest problems (invalid/missing name/version/license, declared paths that do not exist, stray .env files). Verdict blocked/warn/clean plus separate quality and trust scores; quarantine is deleted unless keepQuarantine. Submodule contents are cloned separately (depth 1, URL allowlist, path-validated) and scanned with path-prefixed findings unless scanSubmodules:false; obfuscated payloads (base64/escape/concat) are decoded and pattern-matched; anything not scanned is named in limitations.",
         input: {
           type: "object",
           properties: {
@@ -901,6 +902,7 @@ export default Plugin.define({
             path: { type: "string", description: "Local directory or .zip/.tar/.tar.gz archive to scan in quarantine" },
             ref: { type: "string", description: "Git branch/tag to clone (url mode only)" },
             keepQuarantine: { type: "boolean", description: "Keep the quarantine dir for inspection (default false: deleted)" },
+            scanSubmodules: { type: "boolean", description: "Clone (depth 1, allowlisted URLs) and scan submodule contents too (default true)" },
           },
           additionalProperties: false,
         },
