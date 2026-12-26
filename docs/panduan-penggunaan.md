@@ -131,8 +131,8 @@ Injeksi SQL tetap domain `reviewer_security`, N+1/`SELECT *` tetap
 
 ### `reviewer_preflight` — saring repo sebelum diadopsi
 
-Gerbang akuisisi: URL git di-clone `--no-checkout --depth 1` (tanpa
-submodule) ke direktori karantina tmp, atau arsip lokal
+Gerbang akuisisi: URL git di-clone `--no-checkout --depth 1` (submodule induk tidak direkursif; isi submodule
+di-clone terpisah dan ikut discan — lihat poin submodule di bawah) ke direktori karantina tmp, atau arsip lokal
 (`.zip`/`.tar`/`.tar.gz`, daftar isinya divalidasi dulu — path
 absolut/`..`/symlink di arsip ditolak) diekstrak di karantina yang
 sama; direktori lokal discan di tempat. Tidak ada apa pun dari
@@ -152,6 +152,15 @@ repo yang dijalankan (tanpa install/build/test). Yang diperiksa:
 - Symlink yang menunjuk keluar pohon repo, URL submodule lokal/
   berflag, `build.rs`, lifecycle script `package.json` yang
   menjangkau jaringan.
+- Isi submodule (clone manual depth 1, URL allowlist https/http/git
+  atau path lokal superproject lokal, path tujuan wajib di dalam
+  pohon repo; maks 10, kedalaman 1): file discan dengan temuan
+  berprefix path submodule. Submodule bertingkat, URL ssh/skema
+  lain, path kabur, dan kegagalan clone menjadi temuan + tercatat
+  di `limitations`; `scanSubmodules: false` mematikannya. Payload
+  ter-obfuscasi (base64, escape hex/unicode, string-concat)
+  didekode lalu dicocokkan pola eksekusi kuatnya
+  (`obfuscated_payload`); tanpa pola kuat hanya indikator sedang.
 - Workflow GitHub: action tak-terpin SHA, `pull_request_target` +
   checkout, interpolasi event ke `run:`, `permissions: write-all`.
 
@@ -226,7 +235,10 @@ gating berikutnya dengan angka, bukan tebakan. Opsi: `configPath`,
 Meringkas log server OpenCode (default
 `~/.local/share/opencode/log/opencode.log`, maksimal 8 MB terakhir):
 kegagalan muat plugin per target+penyebab, URL HTTP error (>=400)
-terbanyak, hitungan `loading plugin` per id, dan run terbaru. Opsi:
+terbanyak, hitungan `loading plugin` per id, dan run terbaru. Tiap kelompok kegagalan juga membawa
+`failed_loads_total` (total semua kejadian sebelum potongan `top`)
+serta `in_latest_run`/`last_run` agar kegagalan historis dibedakan
+dari yang sedang berjalan. Opsi:
 `path` (harus file `.log` di home/tmpdir), `top`.
 
 ### `reviewer_style`
