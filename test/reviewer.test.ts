@@ -984,6 +984,26 @@ describe("scanner code/security/performance/style", () => {
     assert.ok(types.includes("tls_verify_disabled"))
   })
 
+  test("scanSecurity menangkap SSTI, XXE, filename upload mentah, dan debug mode production", () => {
+    const findings = scanSecurity([
+      cf("src/app.py", [
+        'return render_template_string("<h1>Hello " + request.args["name"] + "</h1>")',
+        "parser = etree.XMLParser(resolve_entities=True)",
+        "app.run(host='0.0.0.0', debug=True)",
+      ].join("\n")),
+      cf("src/Upload.java", "String name = file.getOriginalFilename();"),
+      cf("src/clean.py", "from flask import render_template\nreturn render_template('halo.html', name='dunia')\n"),
+    ])
+    const types = findings.map((f) => f.type)
+    assert.ok(types.includes("ssti_risk"), JSON.stringify(findings))
+    assert.ok(types.includes("xxe_risk"))
+    assert.ok(types.includes("upload_filename_trust"))
+    assert.ok(types.includes("debug_mode_risk"))
+    const ssti = findings.find((f) => f.type === "ssti_risk")
+    assert.match(ssti?.message ?? "", /SSTI/)
+    assert.equal(findings.filter((f) => f.file === "src/clean.py").length, 0, JSON.stringify(findings))
+  })
+
   test("scanSecurity: indikator malware/Metasploit/stealer tertangkap, baris bersih & definisi pola tidak", () => {
     const findings = scanSecurity([
       cf("x.sh", [

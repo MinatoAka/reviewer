@@ -75,7 +75,7 @@ reviewer/
 │   └── loc.ts                 Statistik LOC per bahasa (biner tokei bila ada, native fallback)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      73 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor + config-check + malware + skill-spec)
+├── test/reviewer.test.ts      74 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor + config-check + malware + skill-spec)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

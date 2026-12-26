@@ -95,6 +95,16 @@ ter-hardcode dan tetap domainnya sendiri):
   ObjectInputStream/unserialize.
 - `ssrf_risk` / `path_traversal_risk` — fetch/path-join dari input
   pengguna tanpa allowlist yang terlihat.
+- `ssti_risk` — template dirender dari input pengguna
+  (`render_template_string`, `Template(input)`, `ERB.new`, handlebars
+  compile dari input).
+- `xxe_risk` — parser XML dengan entitas eksternal aktif
+  (`resolve_entities=True`, DTD diizinkan, `ACCESS_EXTERNAL_DTD=all`).
+- `upload_filename_trust` — nama file dari upload
+  (`getOriginalFilename`, `upload.filename`, `$_FILES[...]['name']`)
+  berpotensi dipakai mentah sebagai path/konten.
+- `debug_mode_risk` — mode debug framework production-boundary
+  (`app.run(debug=True)`, `DEBUG=True`, `debug: true`).
 
 Ini heuristik baris — berguna sebagai daftar periksa, bukan audit
 keamanan formal (SAST sungguhan tetap alat seperti CodeQL/Semgrep).

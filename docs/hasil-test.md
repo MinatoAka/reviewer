@@ -295,3 +295,18 @@ pass 71, fail 0 (duration_ms 97212.285796); typecheck bersih.
 
 Hasil suite penuh v0.18.0 (mesin pengembangan): tests 73, suites 16,
 pass 73, fail 0 (duration_ms 128097.646201); typecheck bersih.
+
+## v0.19.0 — pola deteksi dini pintu masuk server-side (SSTI/XXE/upload/debug)
+
+- `reviewer_security` kini juga menandai: `ssti_risk` (template dirender
+  dari input), `xxe_risk` (parser XML dengan entitas eksternal aktif),
+  `upload_filename_trust` (nama file upload mentah), dan
+  `debug_mode_risk` (mode debug framework bernilai true) — kelas-kelas
+  yang paling sering dieksploitasi framework serangan AI otonom saat
+  ini. Setiap temuan membawa saran perbaikan di pesannya; tidak ada
+  perbaikan yang diterapkan otomatis.
+- Test baru: fixture keempat pola terdeteksi, file bersih
+  (render_template statis) tidak tertandai.
+
+Hasil suite penuh v0.19.0 (mesin pengembangan): tests 74, suites 16,
+pass 74, fail 0 (duration_ms 64830.204298); typecheck bersih.

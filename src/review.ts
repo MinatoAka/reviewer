@@ -921,6 +921,10 @@ const SECURITY_LINE_PATTERNS: { type: string; severity: Finding["severity"]; reg
   { type: "unsafe_deserialization", severity: "high", regex: /(pickle\.loads?|marshal\.loads?|yaml\.load\s*\((?![^)]*SafeLoader)|ObjectInputStream|unserialize\s*\()/i, message: "deserialisasi data tak tepercaya tanpa validasi skema" },
   { type: "ssrf_risk", severity: "medium", regex: /\b(fetch|axios\.(get|post|request)|requests\.(get|post|request)|http\.get)\s*\([^)]*\b(req\.|request\.|input|params|query\.|body\.)\b/i, message: "request HTTP ke URL dari input pengguna — validasi allowlist host seperti policy myhttp/ai" },
   { type: "path_traversal_risk", severity: "medium", regex: /\b(path\.join|filepath\.Join|os\.path\.join)\s*\([^)]*\b(req\.|request\.|input|params)\b/i, message: "path dibangun dari input pengguna — pastikan hasil join tetap di dalam direktori tujuan" },
+  { type: "ssti_risk", severity: "high", regex: /(render_template_string\s*\(|Template\s*\([^)]*\b(req\.|request\.|input|params|query\.|body\.)|from_string\s*\([^)]*\b(req\.|request\.|input|params)|ERB\.new\s*\([^)]*\b(req\.|request\.|params|query\.)|handlebars\.compile\s*\([^)]*\b(req\.|request\.|input|params))/i, message: "template dirender dari input pengguna — risiko SSTI (server-side template injection); render template statis dan perlakukan input sebagai data" },
+  { type: "xxe_risk", severity: "high", regex: /(resolve_entities\s*=\s*True|external-general-entities["']?\s*,\s*true|disallow-doctype-decl["']?\s*,\s*false|ACCESS_EXTERNAL_DTD[^;\n]*["']all["'])/i, message: "parser XML dengan entitas eksternal aktif — risiko XXE; matikan DTD/entitas eksternal dan pakai parser aman" },
+  { type: "upload_filename_trust", severity: "medium", regex: /(getOriginalFilename|originalFilename|upload\.filename|file\.filename|\$_FILES\[[^\]]*\]\[['"]name['"]\])/, message: "nama file dari upload dipakai mentah — validasi ekstensi/MIME, beri nama acak, dan simpan di luar webroot (risiko webshell/path traversal)" },
+  { type: "debug_mode_risk", severity: "medium", regex: /(\bapp\.run\s*\([^)]*debug\s*=\s*True|\bDEBUG\s*=\s*True\b|\bdebug\s*:\s*true\s*[,}])/i, message: "mode debug aktif — debugger framework bisa membuka shell interaktif; nonaktifkan di production" },
   // --- indikator malware & tooling eksploitasi (dipakai juga preflight) ---
   // Tiga entri download/reverse-shell/miner pertama pesan+tipenya identik
   // dengan daftar preflight agar dedupe preflight menggabungkannya.
@@ -976,6 +980,10 @@ const MALWARE_PATTERN_TYPES = new Set([
   "self_deploy_copy",
   "manifest_trace_removal",
   "detached_hidden_spawn",
+  "ssti_risk",
+  "xxe_risk",
+  "upload_filename_trust",
+  "debug_mode_risk",
 ])
 
 export function scanSecurity(files: CodeFile[]): Finding[] {
