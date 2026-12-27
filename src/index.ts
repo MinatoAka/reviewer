@@ -275,6 +275,7 @@ function buildTools(state: State) {
       const severity = typeof f.severity === "string" ? f.severity : ""
       const type = typeof f.type === "string" ? f.type.trim() : ""
       const message = typeof f.message === "string" ? f.message.trim() : ""
+      const resolvedReason = typeof f.resolvedReason === "string" ? f.resolvedReason.trim() : ""
       const valid =
         file.length > 0 &&
         file.length <= 300 &&
@@ -290,22 +291,35 @@ function buildTools(state: State) {
         (severity === "high" || severity === "medium" || severity === "low") &&
         /^[a-z][a-z0-9_]*$/i.test(type) &&
         message.length >= 3 &&
-        message.length <= 300
+        message.length <= 300 &&
+        (resolvedReason === "" || (resolvedReason.length >= 3 && resolvedReason.length <= 200))
       if (!valid) {
-        return jsonResult({ ok: false, added: 0, total: 0, error: `temuan ke-${i + 1} tidak valid (file relatif, line>=1, severity high|medium|low, type slug, message 3-300 char)` })
+        return jsonResult({ ok: false, added: 0, total: 0, error: `temuan ke-${i + 1} tidak valid (file relatif, line>=1, severity high|medium|low, type slug, message 3-300 char, resolvedReason opsional 3-200 char)` })
       }
-      validated.push({ file, line, severity, type, message })
+      const finding: Finding = { file, line, severity, type, message }
+      if (resolvedReason) finding.resolved = { reason: resolvedReason, at: new Date().toISOString().slice(0, 10) }
+      validated.push(finding)
     }
     const target = await findingsRootFor(input, ctx)
     if ("error" in target) return jsonResult({ ok: false, added: 0, total: 0, error: target.error })
     const existing = loadFindings(target.abs).manual ?? []
     const keyOf = (f: Finding) => `${f.file}:${f.line}:${f.type}:${f.message}`
-    const seen = new Set(existing.map(keyOf))
     const merged = [...existing]
+    const byKey = new Map(merged.map((f) => [keyOf(f), f]))
     let added = 0
+    let resolved = 0
     for (const f of validated) {
-      if (seen.has(keyOf(f))) continue
-      seen.add(keyOf(f))
+      const prev = byKey.get(keyOf(f))
+      if (prev) {
+        // Penutupan: temuan identik lama + resolvedReason -> tandai resolved
+        // (sekali; pengiriman ulang tidak dihitung lagi).
+        if (f.resolved && !prev.resolved) {
+          prev.resolved = f.resolved
+          resolved++
+        }
+        continue
+      }
+      byKey.set(keyOf(f), f)
       merged.push(f)
       added++
     }
@@ -314,7 +328,7 @@ function buildTools(state: State) {
     } catch (err) {
       return jsonResult({ ok: false, added: 0, total: existing.length, error: `gagal menyimpan temuan: ${(err as Error).message}` })
     }
-    return jsonResult({ ok: true, added, total: merged.length })
+    return jsonResult({ ok: true, added, resolved, total: merged.length })
   }
 
   const variants = async (input: any) => {
@@ -445,21 +459,42 @@ function buildTools(state: State) {
         error: "belum ada temuan tersimpan — jalankan reviewer_code/security/performance/style dulu",
       })
     }
-    const counts = { high: 0, medium: 0, low: 0, total: all.length }
-    for (const f of all) {
+    // Temuan tertutup (resolved, hanya dari kategori manual lewat record)
+    // keluar dari counts/gate tetapi tetap terdaftar dengan alasannya.
+    const open = all.filter((f) => !f.resolved)
+    const resolvedAll = all.filter((f) => f.resolved)
+    const counts = { high: 0, medium: 0, low: 0, total: open.length, resolved: resolvedAll.length }
+    for (const f of open) {
       if (f.severity === "high") counts.high++
       else if (f.severity === "medium") counts.medium++
       else counts.low++
     }
-    const sorted = [...all].sort(
-      (a, b) => (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line,
-    )
+    const byRank = (a: Finding, b: Finding) =>
+      (severityRank[a.severity] ?? 9) - (severityRank[b.severity] ?? 9) || a.file.localeCompare(b.file) || a.line - b.line
+    const sorted = [...open].sort(byRank)
+    const sortedResolved = [...resolvedAll].sort(byRank)
+    const gate = counts.high > 0 ? "fail" : "pass"
+    // Verdict terstruktur (pola kontrak review open-pr-agent), diturunkan
+    // deterministik dari temuan terbuka — bukan penilaian bebas.
+    const securityOpen = (byCategory.security ?? []).filter((f) => !f.resolved).length
+    const verdict = {
+      risk_level: counts.high > 0 ? "high" : counts.medium > 0 ? "medium" : "low",
+      merge_recommendation: gate === "fail" ? "changes_required" : counts.medium > 0 ? "needs_review" : "no_concerns_found",
+      security_concerns:
+        "security" in byCategory
+          ? securityOpen > 0
+            ? `${securityOpen} temuan security terbuka`
+            : "No"
+          : "tidak ada scan security tersimpan",
+    }
     return jsonResult({
       ok: true,
-      gate: counts.high > 0 ? "fail" : "pass",
+      gate,
       counts,
+      verdict,
       findings: sorted.slice(0, 100),
-      ...(all.length > 100 ? { truncated: true } : {}),
+      resolvedFindings: sortedResolved.slice(0, 100),
+      ...(sorted.length > 100 || sortedResolved.length > 100 ? { truncated: true } : {}),
     })
   }
 
@@ -951,7 +986,7 @@ export default Plugin.define({
       editor.add({
         name: "report",
         description:
-          "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity finding exists). Release readiness (git/version/tag) is deployer_check_release.",
+          "Aggregate all findings saved by the reviewer scanners in this project into a gated pre-release report (fail when any high-severity open finding exists). Manual findings closed via reviewer_record resolvedReason stay listed under resolvedFindings but leave the gate; verdict carries risk_level, merge_recommendation, and security_concerns derived from open findings. Release readiness (git/version/tag) is deployer_check_release.",
         input: {
           type: "object",
           properties: { repo: { type: "string", description: "Git repo subdir (auto-detected)" } },
@@ -963,7 +998,9 @@ export default Plugin.define({
             ok: { type: "boolean" },
             gate: { type: "string", enum: ["pass", "fail"] },
             counts: { type: "object", additionalProperties: true },
+            verdict: { type: "object", additionalProperties: true },
             findings: { type: "array", items: findingSchema },
+            resolvedFindings: { type: "array", items: { type: "object", additionalProperties: true } },
             truncated: { type: "boolean" },
             error: { type: "string" },
           },
@@ -1099,7 +1136,7 @@ export default Plugin.define({
       editor.add({
         name: "record",
         description:
-          "Record manual/semantic review findings (logic bugs, edge cases) into this project's findings store so reviewer_report's gate includes them. Duplicates are ignored.",
+          "Record manual/semantic review findings (logic bugs, edge cases) into this project's findings store so reviewer_report's gate includes them. Duplicates are ignored; resubmitting an identical finding with resolvedReason closes it with that reason (counted in `resolved`), and resolved findings leave the gate but remain listed.",
         input: {
           type: "object",
           properties: {
@@ -1113,6 +1150,7 @@ export default Plugin.define({
                   severity: { type: "string", enum: ["high", "medium", "low"] },
                   type: { type: "string", description: "Slug like logic_bug, edge_case, race_risk" },
                   message: { type: "string" },
+                  resolvedReason: { type: "string", description: "Optional one-sentence reason to close an existing identical finding (or record this one already resolved); 3-200 chars" },
                 },
                 required: ["file", "line", "severity", "type", "message"],
                 additionalProperties: false,
@@ -1128,6 +1166,7 @@ export default Plugin.define({
           properties: {
             ok: { type: "boolean" },
             added: { type: "number" },
+            resolved: { type: "number" },
             total: { type: "number" },
             error: { type: "string" },
           },

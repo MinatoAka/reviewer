@@ -1123,6 +1123,38 @@ describe("record temuan manual + variants", () => {
     assert.ok(report.findings.some((f: any) => f.type === "logic_bug" && f.file === "main.go"))
   })
 
+  test("resolvedReason menutup temuan manual: gate lolos, verdict berubah, alasan tercatat", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n")
+    const { call } = await loadPlugin(root)
+    const finding = { file: "main.go", line: 2, severity: "high", type: "logic_bug", message: "kemungkinan race pada counter global" }
+    const first = await call("reviewer_record", { findings: [finding] })
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.equal(first.added, 1)
+    let report = await call("reviewer_report", {})
+    assert.equal(report.gate, "fail")
+    assert.equal(report.verdict.merge_recommendation, "changes_required")
+    assert.equal(report.verdict.security_concerns, "tidak ada scan security tersimpan")
+
+    const closing = await call("reviewer_record", { findings: [{ ...finding, resolvedReason: "counter kini memakai mutex, race hilang" }] })
+    assert.equal(closing.ok, true, JSON.stringify(closing))
+    assert.equal(closing.added, 0)
+    assert.equal(closing.resolved, 1)
+    // Penutupan kedua idempoten: tidak dihitung lagi.
+    const again = await call("reviewer_record", { findings: [{ ...finding, resolvedReason: "alasan kedua" }] })
+    assert.equal(again.resolved, 0)
+
+    report = await call("reviewer_report", {})
+    assert.equal(report.ok, true)
+    assert.equal(report.gate, "pass")
+    assert.equal(report.counts.high, 0)
+    assert.equal(report.counts.resolved, 1)
+    assert.equal(report.verdict.merge_recommendation, "no_concerns_found")
+    assert.equal(report.resolvedFindings.length, 1)
+    assert.match(report.resolvedFindings[0].resolved.reason, /mutex/)
+    assert.equal(report.findings.some((f: any) => f.type === "logic_bug"), false)
+  })
+
   test("variants membandingkan dua proyek dan allowlist menyembunyikan sisi premium", async () => {
     const root = tempRoot()
     const mk = (name: string, files: Record<string, string>) => {
@@ -1171,6 +1203,7 @@ describe("report gate", () => {
     assert.equal(report.ok, true)
     assert.equal(report.gate, "fail")
     assert.ok(report.counts.high >= 1)
+    assert.match(report.verdict.security_concerns, /terbuka/)
     assert.ok(report.findings.some((f: any) => f.type === "sql_injection_risk"))
   })
 

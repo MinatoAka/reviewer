@@ -45,11 +45,11 @@ di proyek tertentu; `enabled: false` mematikannya total.
 | `reviewer_performance` | Hotspot: query/fetch di dalam loop (curiga N+1), `SELECT *`, query tanpa LIMIT, blocking sync call, nested loop, alokasi di loop. |
 | `reviewer_database` | Bahaya database di SQL/migrasi/kode: DDL destruktif (DROP/TRUNCATE), DELETE/UPDATE tanpa WHERE, ALTER DROP, `foreign_keys=OFF`, CREATE TABLE tanpa PRIMARY KEY. Heuristik daftar periksa, bukan runner migrasi. |
 | `reviewer_style` | Jalankan formatter/linter proyek (`gofmt`, `go vet`, `golangci-lint`/`staticcheck`/`ast-grep scan` kondisional sesuai config proyek, script `lint`) dan parse hasilnya, ekstrak aturan AGENTS.md, cek konsistensi nama fungsi. |
-| `reviewer_record` | Catat temuan manual/semantik (bug logika, edge case) ke store yang sama agar ikut ke gerbang report. |
+| `reviewer_record` | Catat temuan manual/semantik (bug logika, edge case) ke store yang sama agar ikut ke gerbang report. Kirim ulang temuan identik dengan `resolvedReason` untuk menutupnya dengan alasan (keluar dari gerbang, tetap terdaftar). |
 | `reviewer_variants` | Bandingkan dua varian proyek (mis. OSS vs premium): file, fungsi, dan dependensi yang hanya ada di satu sisi, dengan allowlist sisi. |
 | `reviewer_outline` | Outline ringkas satu file: deklarasi + tanda tangan + rentang baris (Go penuh termasuk generics/method), pengganti membaca file panjang ke konteks. |
 | `reviewer_refs` | Semua definisi/pemakaian satu simbol per file:baris (termasuk test), sadar selector Go dan baris import. |
-| `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high. |
+| `reviewer_report` | Gabungkan temuan tersimpan per kategori menjadi laporan gerbang: `fail` bila ada severity high terbuka. Menyertakan `verdict` (risk_level, merge_recommendation, security_concerns) dan daftar `resolvedFindings` beralasan. |
 | `reviewer_schema_audit` | Ukur beban skema tool semua plugin terpasang (karakter + aproksimasi token per tool, porsi selalu-tampil vs ter-gate) untuk menemukan kandidat gating berikutnya. |
 | `reviewer_preflight` | Saring repo sebelum diadopsi: fetch ke karantina tmp tanpa menjalankan apa pun (clone `--no-checkout` / arsip lokal tervalidasi), lalu scan pola tanam (unduh-eksekusi, decode+exec, reverse shell/penambang), indikator malware tooling eksploitasi (msfvenom/msfconsole/meterpreter, handler config, modul exploit), stealer credential store (SSH key/AWS/auth.json + eksfiltrasi), wrapper self-deploy (salin diri ke direktori sistem, hapus jejak postinstall, spawn detached tersembunyi, persistence), injeksi prompt di docs, symlink lari, submodule berisiko, workflow tak aman, lifecycle script jaringan, instruksi propagasi diri, dan masalah manifest paket (nama/versi/license/path tak valid, `.env` terbawa). Verdict `blocked`/`warn`/`clean` plus skor quality & trust terpisah; isi submodule di-clone terpisah (depth 1, URL allowlist, path tervalidasi) dan ikut discan dengan temuan berprefix path (`scanSubmodules:false` untuk mematikan); payload ter-obfuscasi (base64/escape/concat) didekode lalu dicocokkan polanya; yang tidak ter-scan dinyatakan eksplisit di `limitations`. Karantina dihapus sesudahnya kecuali `keepQuarantine`. |
 | `reviewer_inventory` | Inventaris plugin/paket terpasang: sha256+ukuran per file sumber (node_modules dilewati) dengan digest keseluruhan; dengan baseline JSON, laporkan drift added/removed/changed sejak pemindaian terakhir. Read-only. |
@@ -75,7 +75,7 @@ reviewer/
 │   └── loc.ts                 Statistik LOC per bahasa (biner tokei bila ada, native fallback)
 │   ├── schema-audit.ts        Audit beban skema tool plugin terpasang
 │   └── log-summary.ts         Peringkasan opencode.log (failed load, HTTP error, muat plugin)
-├── test/reviewer.test.ts      74 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor + config-check + malware + skill-spec)
+├── test/reviewer.test.ts      75 test (pure logic + wiring + hook + git fixture + autodetect repo + record/variants + git-lock + outline/refs + database + schema-audit/log-summary + golangci-lint + preflight/manifest/skor + skip biner/cache file + ast-grep + loc + inventory drift + doctor + config-check + malware + skill-spec)
 ├── install.sh                 Installer curl | sh
 ├── package.json
 └── README.md                  File ini

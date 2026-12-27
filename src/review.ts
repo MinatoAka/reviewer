@@ -14,6 +14,8 @@ export interface Finding {
   severity: "high" | "medium" | "low"
   type: string
   message: string
+  /** Penutupan setelah dicek ulang (pola resolved_findings open-pr-agent): hanya kategori manual yang bisa ditutup lewat reviewer_record resolvedReason. Temuan tertutup keluar dari gate report. */
+  resolved?: { reason: string; at?: string }
 }
 
 export interface CaptureResult {

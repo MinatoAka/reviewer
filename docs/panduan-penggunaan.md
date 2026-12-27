@@ -277,7 +277,7 @@ Tiga lapis, semuanya memanfaatkan alat yang sudah dipakai proyekmu:
    sama-sama idiomatis sehingga tidak saling bertentangan — yang
    ditandai hanya snake_case.
 
-### `reviewer_record` `{findings, repo?}` → `{ok, added, total}`
+### `reviewer_record` `{findings, repo?}` → `{ok, added, resolved, total}`
 
 Mencatat temuan manual/semantik (bug logika, edge case — hal yang
 memang tidak bisa dideteksi pola statis) ke store yang sama dengan
@@ -286,6 +286,13 @@ temuan wajib `{file (relatif), line ≥1, severity high|medium|low,
 type slug, message}`; satu item tidak valid menolak seluruh batch.
 Duplikat persis (file:line:type:message) diabaikan
 (`added` hanya menghitung yang benar-benar baru).
+
+Temuan manual bisa **ditutup** setelah dicek ulang: kirim ulang
+temuan yang sama persis dengan field ekstra `resolvedReason`
+(alasan satu kalimat, 3–200 char). Penutupan pertama dihitung di
+field `resolved`, pengiriman ulang setelahnya idempoten. Temuan
+tertutup keluar dari gate `reviewer_report` tetapi tetap tampil
+di `resolvedFindings` bersama alasannya.
 
 ### `reviewer_variants` `{a, b, allowAOnly?, allowBOnly?}`
 
@@ -326,9 +333,16 @@ nama yang meleset.
 
 Menggabungkan temuan tersimpan dari semua kategori (scanner +
 temuan manual `reviewer_record`) menjadi satu
-laporan: `gate` adalah `fail` bila ada satu pun severity `high`,
-selain itu `pass`; `counts` (high/medium/low/total) dan daftar temuan
-terurut severity lalu file:line (maks. 100). Belum ada temuan
+laporan: `gate` adalah `fail` bila ada satu pun severity `high`
+**terbuka**, selain itu `pass`; `counts` (high/medium/low/total
+terbuka, plus `resolved`) dan daftar temuan terbuka terurut
+severity lalu file:line (maks. 100). Temuan manual yang ditutup
+lewat `resolvedReason` tampil terpisah di `resolvedFindings`
+beserta alasannya. Field `verdict` merangkum keadaan terbuka:
+`risk_level`, `merge_recommendation`
+(`changes_required`/`needs_review`/`no_concerns_found`), dan
+`security_concerns` (`"No"` eksplisit bila scan security tersimpan
+dan bersih). Belum ada temuan
 tersimpan sama sekali → `ok:false` + penjelasan menjalankan scanner
 dulu. Hasil report inilah yang layak dibaca sebelum
 `deployer_check_release`.

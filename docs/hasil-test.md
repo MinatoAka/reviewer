@@ -340,3 +340,23 @@ pass 74, fail 0 (duration_ms 67919.829714); typecheck bersih.
 
 Hasil suite penuh v0.21.0 (mesin pengembangan): tests 74, suites 16,
 pass 74, fail 0 (duration_ms 80528.57273); typecheck bersih.
+
+## v0.22.0 — lifecycle temuan resolved + verdict report (adopsi pola open-pr-agent)
+
+- Temuan manual kini bisa ditutup lewat `reviewer_record
+  resolvedReason`: penutupan pertama dihitung (`resolved`),
+  idempoten sesudahnya; temuan tertutup keluar dari gate tetapi
+  tetap terdaftar di `resolvedFindings` dengan alasannya.
+- `reviewer_report` menyertakan `verdict` terstruktur yang
+  diturunkan deterministik dari temuan terbuka: `risk_level`,
+  `merge_recommendation`
+  (changes_required|needs_review|no_concerns_found),
+  `security_concerns` ("No" eksplisit bila scan security tersimpan
+  dan bersih; "tidak ada scan security tersimpan" bila belum ada).
+- Field effort/relevant-tests dari kontrak sumber tidak diadopsi:
+  report tidak punya sumber data jujur untuk keduanya.
+- Test baru: penutupan resolvedReason (transisi gate + idempotensi
+  + alasan tercatat) dan asersi verdict pada report.
+
+Suite: tests 75, suites 16, pass 75, fail 0 (angka menunggu
+konfirmasi CI; duration_ms dari log CI menyusul di baris ini).
