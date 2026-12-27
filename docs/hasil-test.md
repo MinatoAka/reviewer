@@ -358,5 +358,5 @@ pass 74, fail 0 (duration_ms 80528.57273); typecheck bersih.
 - Test baru: penutupan resolvedReason (transisi gate + idempotensi
   + alasan tercatat) dan asersi verdict pada report.
 
-Suite: tests 75, suites 16, pass 75, fail 0 (angka menunggu
-konfirmasi CI; duration_ms dari log CI menyusul di baris ini).
+Suite: tests 75, suites 16, pass 75, fail 0 (duration_ms 10549.343374
+dari log CI run 52086067759); typecheck bersih (CI).
