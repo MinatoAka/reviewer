@@ -564,7 +564,7 @@ function buildTools(state: State) {
   }
 
   const doctor = async (_input: any, ctx: any) => {
-    const checks: Array<{ name: string; status: "pass" | "warn" | "fail"; message: string; fix?: string }> = []
+    const checks: Array<{ code?: string; name: string; status: "pass" | "warn" | "fail"; message: string; fix?: string }> = []
     let measuredDirs: string[] = []
     // 1) Beban skema plugin terpasang (audit yang sudah ada).
     try {
@@ -753,6 +753,19 @@ function buildTools(state: State) {
     } catch (err) {
       checks.push({ name: "version_consistency", status: "warn", message: err instanceof Error ? err.message : String(err) })
     }
+    // Kode diagnostik stabil dipetakan sekali di jalur keluar (nama check =
+    // kunci): kode tidak pernah berubah walau urutan/isi pemeriksaan bergeser.
+    const DOCTOR_CODES: Record<string, string> = {
+      schema_audit: "REV-DOC-001",
+      schema_plugins: "REV-DOC-001",
+      plugin_log: "REV-DOC-002",
+      log_size: "REV-DOC-003",
+      config_structure: "REV-DOC-004",
+      skills: "REV-DOC-005",
+      scanner_selftest: "REV-DOC-006",
+      version_consistency: "REV-DOC-007",
+    }
+    for (const c of checks) c.code = DOCTOR_CODES[c.name] ?? "REV-DOC-000"
     const ok = !checks.some((c) => c.status === "fail")
     void ctx
     return jsonResult({ ok, checks })
@@ -1079,7 +1092,7 @@ export default Plugin.define({
       editor.add({
         name: "doctor",
         description:
-          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, and package/tag version consistency. Each check reports PASS/WARN/FAIL with a concrete fix command where one applies. Read-only.",
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, and package/tag version consistency. Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",
