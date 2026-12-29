@@ -195,6 +195,85 @@ export function validateOpencodeConfig(raw: unknown): ConfigStructureIssue[] {
   if (raw.agent !== undefined && !isObject(raw.agent)) {
     err("agent", "agent harus berupa objek", "ubah agent menjadi objek {<nama-agent>: {...}}")
   }
+  issues.push(...validateContextBudget(raw))
+  return issues
+}
+
+// --- validasi anggaran konteks (compaction + tool_output) ---------------------
+// Menjaga drift konfigurasi konteks terdeteksi: tipe salah = error (host bisa
+// menolak/mengabaikan diam-diam), nilai ekstrem = warning (sah tapi mengalahkan
+// tujuan pemangkasan). String persen "20%" adalah bentuk sah buffer di config
+// live; angka buffer diterima 0..100 apa adanya.
+export function validateContextBudget(raw: unknown): ConfigStructureIssue[] {
+  if (!isObject(raw)) return []
+  const issues: ConfigStructureIssue[] = []
+  const err = (path: string, message: string, fix: string) => issues.push({ level: "error", path, message, fix })
+  const warn = (path: string, message: string, fix: string) => issues.push({ level: "warning", path, message, fix })
+
+  const compaction = raw.compaction
+  if (compaction !== undefined) {
+    if (!isObject(compaction)) {
+      err("compaction", "compaction harus berupa objek", "ubah compaction menjadi objek {auto, buffer, keep} atau hapus field-nya")
+    } else {
+      if (compaction.auto !== undefined && typeof compaction.auto !== "boolean") {
+        err("compaction.auto", "compaction.auto harus boolean", "isi compaction.auto dengan true/false (false hanya bila autocompaction ditangani plugin lain yang disengaja)")
+      }
+      const buffer = compaction.buffer
+      if (buffer !== undefined) {
+        if (typeof buffer === "string") {
+          const m = buffer.trim().match(/^(\d+(?:\.\d+)?)%$/)
+          if (!m || Number(m[1]) <= 0 || Number(m[1]) > 100) {
+            err("compaction.buffer", `compaction.buffer "${buffer}" bukan persen sah (0–100)`, 'isi compaction.buffer dengan persen seperti "20%"')
+          }
+        } else if (typeof buffer === "number") {
+          if (!Number.isFinite(buffer) || buffer <= 0) {
+            err("compaction.buffer", "compaction.buffer harus angka positif", 'isi compaction.buffer dengan persen seperti "20%" atau angka 0–100')
+          } else if (buffer > 100) {
+            warn("compaction.buffer", `compaction.buffer ${buffer} melebihi 100 — di luar makna persen`, "turunkan compaction.buffer ke rentang 0–100")
+          }
+        } else {
+          err("compaction.buffer", "compaction.buffer harus string persen atau angka", 'isi compaction.buffer dengan persen seperti "20%"')
+        }
+      }
+      const keep = compaction.keep
+      if (keep !== undefined) {
+        if (!isObject(keep)) {
+          err("compaction.keep", "compaction.keep harus berupa objek", "ubah compaction.keep menjadi objek {tokens: <angka positif>} atau hapus field-nya")
+        } else if (keep.tokens !== undefined) {
+          const t = keep.tokens
+          if (typeof t !== "number" || !Number.isSafeInteger(t) || t <= 0) {
+            err("compaction.keep.tokens", "compaction.keep.tokens harus bilangan bulat positif", "isi compaction.keep.tokens dengan jumlah token yang dipertahankan (mis. 8000)")
+          } else if (t > 1_000_000) {
+            warn("compaction.keep.tokens", `compaction.keep.tokens ${t} token sangat besar — compaction nyaris tidak pernah berjalan`, "turunkan compaction.keep.tokens ke nilai yang wajar untuk modelmu (umumnya ribuan–puluhan ribu)")
+          }
+        }
+      }
+    }
+  }
+
+  const toolOutput = raw.tool_output
+  if (toolOutput !== undefined) {
+    if (!isObject(toolOutput)) {
+      err("tool_output", "tool_output harus berupa objek", "ubah tool_output menjadi objek {max_lines, max_bytes} atau hapus field-nya")
+    } else {
+      const lines = toolOutput.max_lines
+      if (lines !== undefined) {
+        if (typeof lines !== "number" || !Number.isSafeInteger(lines) || lines <= 0) {
+          err("tool_output.max_lines", "tool_output.max_lines harus bilangan bulat positif", "isi tool_output.max_lines dengan batas baris output tool (default host 2000)")
+        } else if (lines > 20_000) {
+          warn("tool_output.max_lines", `tool_output.max_lines ${lines} baris sangat besar — output tool besar lolos utuh ke konteks`, "pertimbangkan menurunkan tool_output.max_lines (default host 2000)")
+        }
+      }
+      const bytes = toolOutput.max_bytes
+      if (bytes !== undefined) {
+        if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes <= 0) {
+          err("tool_output.max_bytes", "tool_output.max_bytes harus bilangan bulat positif", "isi tool_output.max_bytes dengan batas byte output tool (default host 51200)")
+        } else if (bytes > 1_000_000) {
+          warn("tool_output.max_bytes", `tool_output.max_bytes ${bytes} byte melebihi 1MB — pemotongan output praktis mati`, "pertimbangkan menurunkan tool_output.max_bytes (default host 51200)")
+        }
+      }
+    }
+  }
   return issues
 }
 

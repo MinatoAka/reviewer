@@ -25,7 +25,7 @@ import {
 } from "./review.ts"
 import { loadFindings, saveCategory } from "./store.ts"
 import { auditSchemas, defaultConfigPaths } from "./schema-audit.ts"
-import { parseJsoncText, validateOpencodeConfig, validateSkills } from "./config-check.ts"
+import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "./config-check.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
 import { summarizeLoc } from "./loc.ts"
@@ -634,7 +634,7 @@ function buildTools(state: State) {
       const cfg = parseJsoncText(fs.readFileSync(configPath, "utf8"))
       const issues = validateOpencodeConfig(cfg)
       if (!issues.length) {
-        checks.push({ name: "config_structure", status: "pass", message: "struktur opencode.json valid (provider/model/mcp/plugin)" })
+        checks.push({ name: "config_structure", status: "pass", message: "struktur opencode.json valid (provider/model/mcp/plugin/konteks)" })
       } else {
         const first = issues[0]
         checks.push({
@@ -650,6 +650,40 @@ function buildTools(state: State) {
         status: "warn",
         message: `opencode.json tidak terbaca/terurai: ${err instanceof Error ? err.message : String(err)}`,
         fix: "periksa path dan sintaks opencode.json (komentar/trailing comma ditoleransi pembaca JSONC doctor)",
+      })
+    }
+    // 4b) Anggaran konteks: compaction + tool_output wajar (drift terdeteksi dini).
+    try {
+      const { configPath } = defaultConfigPaths()
+      const cfg = parseJsoncText(fs.readFileSync(configPath, "utf8")) as Record<string, any>
+      const issues = validateContextBudget(cfg)
+      const parts: string[] = []
+      if (cfg?.compaction?.auto !== undefined) parts.push(`compaction.auto=${cfg.compaction.auto}`)
+      if (cfg?.compaction?.buffer !== undefined) parts.push(`buffer=${cfg.compaction.buffer}`)
+      if (cfg?.compaction?.keep?.tokens !== undefined) parts.push(`keep.tokens=${cfg.compaction.keep.tokens}`)
+      if (cfg?.tool_output?.max_lines !== undefined) parts.push(`max_lines=${cfg.tool_output.max_lines}`)
+      if (cfg?.tool_output?.max_bytes !== undefined) parts.push(`max_bytes=${cfg.tool_output.max_bytes}`)
+      if (!issues.length) {
+        checks.push({
+          name: "context_budget",
+          status: "pass",
+          message: `anggaran konteks wajar (${parts.length ? parts.join(", ") : "default host"})`,
+        })
+      } else {
+        const first = issues[0]
+        checks.push({
+          name: "context_budget",
+          status: issues.some((i) => i.level === "error") ? "fail" : "warn",
+          message: `${issues.length} isu anggaran konteks; pertama ${first.path}: ${first.message}`,
+          fix: first.fix,
+        })
+      }
+    } catch (err) {
+      checks.push({
+        name: "context_budget",
+        status: "warn",
+        message: `anggaran konteks tidak terbaca: ${err instanceof Error ? err.message : String(err)}`,
+        fix: "periksa sintaks opencode.json (bagian compaction/tool_output tidak terbaca)",
       })
     }
     // 5) Skill terpasang: frontmatter name/description wajib.
@@ -761,6 +795,7 @@ function buildTools(state: State) {
       plugin_log: "REV-DOC-002",
       log_size: "REV-DOC-003",
       config_structure: "REV-DOC-004",
+      context_budget: "REV-DOC-008",
       skills: "REV-DOC-005",
       scanner_selftest: "REV-DOC-006",
       version_consistency: "REV-DOC-007",
@@ -1092,7 +1127,7 @@ export default Plugin.define({
       editor.add({
         name: "doctor",
         description:
-          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, and package/tag version consistency. Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, package/tag version consistency, and context-budget sanity (compaction/tool_output). Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",

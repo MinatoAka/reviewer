@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
-import { parseJsoncText, validateOpencodeConfig, validateSkills } from "../src/config-check.ts"
+import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "../src/config-check.ts"
 import { parseTokeiJson } from "../src/loc.ts"
 import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
@@ -752,6 +752,7 @@ describe("schema audit + log summary", () => {
     const out = await call("reviewer_doctor", {})
     const names = out.checks.map((c: any) => c.name)
     assert.ok(names.includes("config_structure"), JSON.stringify(names))
+    assert.ok(names.includes("context_budget"), JSON.stringify(names))
     assert.ok(names.includes("skills"), JSON.stringify(names))
   })
 })
@@ -791,6 +792,32 @@ describe("config-check: JSONC toleran + struktur config + skill", () => {
       mcp: { s1: { type: "remote", url: "https://mcp.x.id", enabled: true } },
     })
     assert.deepEqual(ok, [], JSON.stringify(ok))
+  })
+
+  test("validateContextBudget: config live wajar lolos; tipe salah dan nilai ekstrem tertandai", () => {
+    const ok = validateContextBudget({
+      compaction: { auto: true, buffer: "20%", keep: { tokens: 8000 } },
+      tool_output: { max_lines: 500, max_bytes: 12288 },
+    })
+    assert.deepEqual(ok, [], JSON.stringify(ok))
+
+    const bad = validateContextBudget({
+      compaction: { auto: "ya", buffer: "banyak", keep: { tokens: -5 } },
+      tool_output: { max_lines: 0, max_bytes: "besar" },
+    })
+    for (const p of ["compaction.auto", "compaction.buffer", "compaction.keep.tokens", "tool_output.max_lines", "tool_output.max_bytes"]) {
+      assert.ok(bad.some((i) => i.path === p && i.level === "error"), `${p}: ${JSON.stringify(bad)}`)
+    }
+    for (const i of bad) assert.ok(i.fix.length > 0, JSON.stringify(i))
+
+    const extreme = validateContextBudget({
+      compaction: { keep: { tokens: 5_000_000 } },
+      tool_output: { max_lines: 99_999, max_bytes: 50_000_000 },
+    })
+    assert.ok(extreme.length >= 3 && extreme.every((i) => i.level === "warning"), JSON.stringify(extreme))
+
+    // Tanpa compaction/tool_output sama sekali: default host, bukan isu.
+    assert.deepEqual(validateContextBudget({}), [])
   })
 
   test("validateSkills: skill lengkap lolos, frontmatter kurang dilaporkan", () => {
