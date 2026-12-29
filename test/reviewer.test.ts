@@ -9,6 +9,7 @@ import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } fro
 import { auditSchemas } from "../src/schema-audit.ts"
 import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "../src/config-check.ts"
 import { checkMemoryHealth } from "../src/memory-check.ts"
+import { agentsCoverageIssues, auditSessions, checkAgentsCoverage, sessionDisciplineIssues, type SessionAuditRow } from "../src/session-audit.ts"
 import { parseTokeiJson } from "../src/loc.ts"
 import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
@@ -758,6 +759,10 @@ describe("schema audit + log summary", () => {
     assert.ok(names.includes("memory_health"), JSON.stringify(names))
     const memCheck = out.checks.find((c: any) => c.name === "memory_health")
     assert.equal(memCheck?.code, "REV-DOC-009", JSON.stringify(memCheck))
+    assert.ok(names.includes("session_discipline"), JSON.stringify(names))
+    assert.ok(names.includes("agents_coverage"), JSON.stringify(names))
+    assert.equal(out.checks.find((c: any) => c.name === "session_discipline")?.code, "REV-DOC-010")
+    assert.equal(out.checks.find((c: any) => c.name === "agents_coverage")?.code, "REV-DOC-011")
   })
 })
 
@@ -1848,5 +1853,100 @@ describe("code outline + refs (ronde 5)", () => {
     const out = await call("reviewer_refs", { symbol: "app.Service" })
     assert.equal(out.ok, true, JSON.stringify(out))
     assert.ok(out.occurrences.some((o: any) => o.file === "main.go"), JSON.stringify(out.occurrences))
+  })
+})
+
+describe("session-audit: disiplin sesi (REV-DOC-010) + coverage AGENTS.md (REV-DOC-011)", () => {
+  const row = (over: Partial<SessionAuditRow>): SessionAuditRow => ({
+    session_id: "ses_x",
+    title: "Sesi X",
+    updated_ms: 0,
+    calls: 50,
+    shell_calls: 10,
+    shell_reads: 0,
+    full_suite: 0,
+    chained: 0,
+    builder_calls: 0,
+    nudges: 0,
+    ...over,
+  })
+
+  test("ambang: bersih lolos; baca-via-shell, suite penuh, dan rantai dominan ditandai", () => {
+    assert.deepEqual(sessionDisciplineIssues([row({})]), [])
+    const issues = sessionDisciplineIssues([
+      row({ session_id: "a", title: "Pembaca", shell_reads: 5 }),
+      row({ session_id: "b", title: "Pelari Suite", full_suite: 2 }),
+      row({ session_id: "c", title: "Perantai", shell_calls: 20, chained: 15 }),
+    ])
+    assert.equal(issues.length, 3, JSON.stringify(issues))
+    assert.match(issues[0].message, /membaca file via shell/)
+    assert.match(issues[1].message, /suite penuh via shell/)
+    assert.match(issues[2].message, /merantai shell/)
+    // Di bawah ambang baca (2x) dan rantai minornya tidak ditandai.
+    assert.deepEqual(sessionDisciplineIssues([row({ shell_reads: 2, shell_calls: 20, chained: 9 })]), [])
+  })
+
+  test("auditSessions: agregat dari db fixture (python3 sqlite read-only)", async () => {
+    const dir = tempRoot()
+    const dbPath = path.join(dir, "opencode.db")
+    const part = (name: string, input: Record<string, unknown>) =>
+      JSON.stringify({ type: "tool", name, state: { status: "completed", input } })
+    const py = [
+      "import sqlite3, sys, json",
+      "con = sqlite3.connect(sys.argv[1])",
+      "con.execute('CREATE TABLE session_v2 (id TEXT, title TEXT, time_updated INTEGER)')",
+      "con.execute('CREATE TABLE session_part (session_id TEXT, type TEXT, time_created INTEGER, data TEXT)')",
+      "con.execute(\"INSERT INTO session_v2 VALUES ('ses_fixture', 'Sesi Uji', 100)\")",
+      "parts = [",
+      `  ${JSON.stringify(part("shell", { command: "cat src/main.go" }))},`,
+      `  ${JSON.stringify(part("shell", { command: "sed -n '1,9p' src/lib.go" }))},`,
+      `  ${JSON.stringify(part("shell", { command: "go test ./internal/x -run TestY" }))},`,
+      `  ${JSON.stringify(part("shell", { command: "go vet ./... && go test ./... -count=1" }))},`,
+      `  ${JSON.stringify(part("execute", { code: "await tools.builder.test_cmd({})" }))},`,
+      `  ${JSON.stringify(part("read", { path: "src/main.go" }))},`,
+      "]",
+      "for i, p in enumerate(parts):",
+      "    con.execute('INSERT INTO session_part VALUES (?, ?, ?, ?)', ('ses_fixture', 'tool', 1000+i, p))",
+      "con.commit()",
+    ].join("\n")
+    execFileSync("python3", ["-c", py, dbPath], { encoding: "utf8" })
+    const r = await auditSessions({ dbPath })
+    assert.equal(r.ok, true, JSON.stringify(r))
+    if (!r.ok) return
+    assert.equal(r.sessions.length, 1)
+    const s = r.sessions[0]
+    assert.equal(s.calls, 6, JSON.stringify(s))
+    assert.equal(s.shell_calls, 4)
+    assert.equal(s.shell_reads, 2)
+    assert.equal(s.full_suite, 1)
+    assert.equal(s.chained, 1)
+    assert.equal(s.builder_calls, 1)
+  })
+
+  test("auditSessions: db tidak ada = error eksplisit, bukan sukses palsu", async () => {
+    const r = await auditSessions({ dbPath: path.join(tempRoot(), "tidak-ada.db") })
+    assert.equal(r.ok, false)
+  })
+
+  test("checkAgentsCoverage: proyek tanpa AGENTS.md ditandai, yang punya lolos", () => {
+    const parent = tempRoot()
+    const mk = (name: string, marker: string, agents: boolean) => {
+      const d = path.join(parent, name)
+      fs.mkdirSync(d, { recursive: true })
+      fs.writeFileSync(path.join(d, marker), "{}\n")
+      if (agents) fs.writeFileSync(path.join(d, "AGENTS.md"), "# aturan\n")
+      return d
+    }
+    const covered = mk("proyek-ada", "package.json", true)
+    mk("proyek-kosong", "go.mod", false)
+    fs.mkdirSync(path.join(parent, "bukan-proyek"), { recursive: true }) // tanpa marker: tidak diperiksa
+    const cov = checkAgentsCoverage(covered)
+    assert.ok(cov.checked.some((d) => d.endsWith("proyek-ada")))
+    assert.ok(cov.checked.some((d) => d.endsWith("proyek-kosong")))
+    assert.ok(!cov.checked.some((d) => d.endsWith("bukan-proyek")))
+    const issues = agentsCoverageIssues(cov)
+    assert.equal(issues.length, 1)
+    assert.match(issues[0].message, /proyek-kosong/)
+    assert.match(issues[0].fix, /builder_agents_scaffold/)
   })
 })

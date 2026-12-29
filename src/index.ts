@@ -28,6 +28,7 @@ import { loadFindings, saveCategory } from "./store.ts"
 import { auditSchemas, defaultConfigPaths } from "./schema-audit.ts"
 import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "./config-check.ts"
 import { checkMemoryHealth } from "./memory-check.ts"
+import { agentsCoverageIssues, auditSessions, checkAgentsCoverage, sessionDisciplineIssues } from "./session-audit.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
 import { summarizeLoc } from "./loc.ts"
@@ -819,6 +820,36 @@ function buildTools(state: State) {
     } catch (err) {
       checks.push({ name: "memory_health", status: "warn", message: err instanceof Error ? err.message : String(err), fix: "periksa direktori bank memori (~/.config/opencode/memory dan <proyek>/.agent-memory)" })
     }
+    // 9) Disiplin tool per sesi dari opencode.db (50 panggilan terakhir/sesi):
+    // baca-file via shell, suite penuh lokal, rantai command dominan.
+    try {
+      const r = await auditSessions()
+      if (!r.ok) {
+        checks.push({ name: "session_discipline", status: "warn", message: `audit sesi tidak terbaca: ${r.error}`, fix: "periksa python3 di PATH dan keberadaan opencode.db (~/.local/share/opencode/opencode.db)" })
+      } else {
+        const issues = sessionDisciplineIssues(r.sessions)
+        if (!issues.length) {
+          checks.push({ name: "session_discipline", status: "pass", message: `${r.sessions.length} sesi terakhir patuh (jendela 50 tool call/sesi: tanpa baca-via-shell >=3x, suite penuh lokal, atau rantai dominan)` })
+        } else {
+          const first = issues[0]
+          checks.push({ name: "session_discipline", status: "warn", message: `${issues.length} pola tidak tertib; pertama ${first.message}`, fix: first.fix })
+        }
+      }
+    } catch (err) {
+      checks.push({ name: "session_discipline", status: "warn", message: err instanceof Error ? err.message : String(err), fix: "periksa python3 di PATH dan keberadaan opencode.db" })
+    }
+    // 10) Coverage AGENTS.md proyek: root sesi + proyek saudara di induknya.
+    try {
+      const cov = checkAgentsCoverage(root)
+      const issues = agentsCoverageIssues(cov)
+      if (!issues.length) {
+        checks.push({ name: "agents_coverage", status: "pass", message: `${cov.checked.length} proyek terperiksa, semua punya AGENTS.md lokal` })
+      } else {
+        checks.push({ name: "agents_coverage", status: "warn", message: issues[0].message, fix: issues[0].fix })
+      }
+    } catch (err) {
+      checks.push({ name: "agents_coverage", status: "warn", message: err instanceof Error ? err.message : String(err), fix: "periksa direktori proyek induk dari root sesi" })
+    }
     // Kode diagnostik stabil dipetakan sekali di jalur keluar (nama check =
     // kunci): kode tidak pernah berubah walau urutan/isi pemeriksaan bergeser.
     const DOCTOR_CODES: Record<string, string> = {
@@ -832,6 +863,8 @@ function buildTools(state: State) {
       scanner_selftest: "REV-DOC-006",
       version_consistency: "REV-DOC-007",
       memory_health: "REV-DOC-009",
+      session_discipline: "REV-DOC-010",
+      agents_coverage: "REV-DOC-011",
     }
     for (const c of checks) c.code = DOCTOR_CODES[c.name] ?? "REV-DOC-000"
     const ok = !checks.some((c) => c.status === "fail")
@@ -1160,7 +1193,7 @@ export default Plugin.define({
       editor.add({
         name: "doctor",
         description:
-          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, package/tag version consistency, context-budget sanity (compaction/tool_output), and session-memory bank health (exact duplicates, contradictory duplicate keys, corrupt lines, handoffs missing required parts). Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, package/tag version consistency, context-budget sanity (compaction/tool_output), session-memory bank health (exact duplicates, contradictory duplicate keys, corrupt lines, handoffs missing required parts), per-session tool discipline (shell file reads, full local suites, chained commands from opencode.db), and per-project AGENTS.md coverage. Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",

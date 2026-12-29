@@ -404,3 +404,31 @@ doctor ok:true, 8 check pass termasuk REV-DOC-008 context_budget.
 
 Suite: tests 83, suites 17, pass 83, fail 0 (duration_ms
 117340.794747 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.0 — doctor REV-DOC-010 audit disiplin sesi + REV-DOC-011 coverage AGENTS.md
+
+- Check baru `session_discipline` (REV-DOC-010) dari helper
+  `src/session-audit.ts`: agregasi read-only `opencode.db` (subprocess
+  python3 sqlite `mode=ro`, pola otf/memory yang sama) atas 20 sesi
+  terakhir, jendela 50 tool call/sesi. Pola yang ditandai (agregat
+  per kategori): baca file via shell >=3x/sesi, suite penuh lokal
+  (`go test ./...`/`npm|pnpm|yarn|bun test`/`pytest`/`cargo test`
+  polos, bentuk terarah dikecualikan), rantai shell >50% dari >=10
+  shell call. Db/python tidak tersedia = warn eksplisit, bukan pass
+  palsu. Smoke data nyata mesin ini: sesi-sesi lama tertangkap pada
+  kategori rantai; jendela baru sesi workspace bersih dari
+  baca-via-shell/suite.
+- Check baru `agents_coverage` (REV-DOC-011): root sesi + proyek
+  anak/saudara bermarker stack (go.mod/Cargo.toml/package.json/
+  pyproject.toml, maks 40) wajib punya AGENTS.md lokal — proyek
+  tanpa mapping tugas→tool ditandai warn (fix: tanam via
+  `builder_agents_scaffold` + `/AGENTS.md` di .gitignore).
+  Smoke workspace nyata: 16 proyek terperiksa, 7 belum punya.
+- Test baru (4): ambang `sessionDisciplineIssues` (bersih/di bawah
+  ambang/3 kategori), integrasi `auditSessions` atas db fixture
+  python (agregat baca/suite/rantai/builder persis), db hilang =
+  error eksplisit, `checkAgentsCoverage` fixture; + asersi
+  kehadiran REV-DOC-010/011 di checks doctor.
+
+Suite: tests 87, suites 18, pass 87, fail 0 (duration_ms
+116715.521987 lokal, log suite penuh); typecheck bersih.
