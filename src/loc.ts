@@ -32,6 +32,10 @@ export interface LocResult {
   source: "tokei" | "native"
   path: string
   truncated?: boolean
+  /** Diisi bila biner tokei ada tetapi gagal (spawn/timeout/parse) lalu
+   *  jatuh ke penghitung native — supaya penurunan akurasi terlihat,
+   *  bukan diam-diam. */
+  tokei_error?: string
   languages: LocLanguage[]
   totals: LocTotals
   top_files?: Array<{ file: string; lines: number; code: number }>
@@ -385,12 +389,18 @@ export async function summarizeLoc(
   }
   const relDisplay = path.relative(rootAbs, targetAbs).split(path.sep).join("/") || "."
 
+  let tokeiError: string | undefined
   if (findOnPath("tokei")) {
     const args = ["--output", "json"]
     if (input.files) args.push("--files")
     args.push(targetAbs)
     const run = await runCapture({ program: "tokei", args, cwd: rootAbs, timeoutMs: 180000, signal, maxOutputChars: 4_000_000 })
-    if (!run.spawnError) {
+    if (run.spawnError) {
+      tokeiError = `spawn gagal: ${run.spawnError}`
+    } else if (run.timedOut) {
+      tokeiError = "timeout 180 detik"
+    } else if (!run.aborted) {
+      const hitCap = run.output.length >= 4_000_000
       const parsed = parseTokeiJson(run.output, rootAbs)
       if (parsed) {
         return {
@@ -402,6 +412,7 @@ export async function summarizeLoc(
           ...(input.files ? { top_files: parsed.topFiles } : {}),
         }
       }
+      tokeiError = hitCap ? "output terpotong batas 4 juta char; JSON tidak utuh" : "output JSON tidak terparse"
     }
   }
 
@@ -410,6 +421,7 @@ export async function summarizeLoc(
     ok: true,
     source: "native",
     path: relDisplay,
+    ...(tokeiError ? { tokei_error: tokeiError } : {}),
     ...(native.truncated ? { truncated: true } : {}),
     languages: native.languages,
     totals: totalsOf(native.languages),

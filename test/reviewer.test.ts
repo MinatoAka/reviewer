@@ -575,6 +575,29 @@ describe("loc (statistik baris per bahasa)", () => {
       process.env.PATH = prevPath
     }
   })
+
+  test("tokei palsu rusak: jatuh ke native dengan tokei_error terlihat, hitungan native tetap benar", async () => {
+    const root = tempRoot()
+    fs.writeFileSync(path.join(root, "main.go"), "package main\n\n// c\nfunc main() {}\n")
+    const binDir = path.join(root, "fakebin")
+    fs.mkdirSync(binDir)
+    fs.writeFileSync(path.join(binDir, "tokei"), "#!/bin/sh\necho 'ini bukan json sama sekali'\n")
+    fs.chmodSync(path.join(binDir, "tokei"), 0o755)
+    const prevPath = process.env.PATH ?? ""
+    process.env.PATH = `${binDir}:${prevPath}`
+    try {
+      const { call } = await loadPlugin(root)
+      const out = await call("reviewer_loc", {})
+      assert.equal(out.ok, true, JSON.stringify(out))
+      assert.equal(out.source, "native")
+      assert.match(String(out.tokei_error ?? ""), /tidak terparse/)
+      const go = out.languages.find((l: any) => l.language === "Go")
+      assert.equal(go.files, 1, JSON.stringify(out.languages))
+      assert.equal(go.code, 2)
+    } finally {
+      process.env.PATH = prevPath
+    }
+  })
 })
 
 describe("schema audit + log summary", () => {

@@ -432,3 +432,17 @@ Suite: tests 83, suites 17, pass 83, fail 0 (duration_ms
 
 Suite: tests 87, suites 18, pass 87, fail 0 (duration_ms
 116715.521987 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.1 — transparansi fallback tokei pada reviewer_loc
+
+- Bila biner tokei tersedia tetapi gagal (spawn, timeout 180 dtk,
+  output terpotong batas 4 juta char, atau JSON tidak terparse),
+  hasil `reviewer_loc` kini menyertakan `tokei_error` yang
+  menjelaskan penyebabnya sambil tetap jatuh ke penghitung native
+  dengan hitungan yang benar — penurunan akurasi tidak lagi diam.
+  Deskripsi tool diperbarui menyebutkannya.
+- Test baru (1): tokei palsu mengeluarkan sampah → source native +
+  `tokei_error` cocok pola + hitungan native Go tetap benar.
+
+Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
+84939.352623 lokal, log suite penuh); typecheck bersih.

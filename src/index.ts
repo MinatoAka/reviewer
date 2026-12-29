@@ -1151,7 +1151,7 @@ export default Plugin.define({
       editor.add({
         name: "loc",
         description:
-          "Count lines by language (files/code/comments/blanks) for the project or a subdirectory, honoring .gitignore. Uses the tokei binary when available, otherwise a built-in approximate counter. Optionally list the largest files.",
+          "Count lines by language (files/code/comments/blanks) for the project or a subdirectory, honoring .gitignore. Uses the tokei binary when available, otherwise a built-in approximate counter. If tokei exists but fails (spawn/timeout/unparsable or truncated output), the result says so in tokei_error while still falling back to native counts. Optionally list the largest files.",
         input: {
           type: "object",
           properties: {
