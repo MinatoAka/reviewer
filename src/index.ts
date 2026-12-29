@@ -3,6 +3,7 @@ import { extractLatestUserText } from "./context-text.ts"
 
 export { extractLatestUserText }
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import { execFileSync } from "node:child_process"
 import {
@@ -26,6 +27,7 @@ import {
 import { loadFindings, saveCategory } from "./store.ts"
 import { auditSchemas, defaultConfigPaths } from "./schema-audit.ts"
 import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "./config-check.ts"
+import { checkMemoryHealth } from "./memory-check.ts"
 import { summarizeLogPath } from "./log-summary.ts"
 import { preflightScan } from "./preflight.ts"
 import { summarizeLoc } from "./loc.ts"
@@ -787,6 +789,36 @@ function buildTools(state: State) {
     } catch (err) {
       checks.push({ name: "version_consistency", status: "warn", message: err instanceof Error ? err.message : String(err) })
     }
+    // 8) Kesehatan bank memori sesi (proyek + global): duplikat persis,
+    // key ganda kontradiktif, baris korup, handoff tanpa bagian wajib.
+    try {
+      const projectDir = path.join(root, ".agent-memory")
+      const globalDir = path.join(process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"), "opencode", "memory")
+      const r = checkMemoryHealth([
+        { label: "proyek", dir: projectDir },
+        { label: "global", dir: globalDir },
+      ])
+      if (!r.banks.length) {
+        checks.push({ name: "memory_health", status: "pass", message: "tidak ada bank memori sesi terdeteksi (proyek maupun global)" })
+      } else if (!r.issues.length) {
+        const total = r.banks.reduce((n, b) => n + b.entries, 0)
+        checks.push({
+          name: "memory_health",
+          status: "pass",
+          message: `${total} entri di ${r.banks.length} bank memori sesi sehat (tanpa duplikat/kontradiksi/baris korup; handoff lengkap bila ada)`,
+        })
+      } else {
+        const first = r.issues[0]
+        checks.push({
+          name: "memory_health",
+          status: "warn",
+          message: `${r.issues.length} isu kesehatan memori; pertama ${first.message}`,
+          fix: first.fix,
+        })
+      }
+    } catch (err) {
+      checks.push({ name: "memory_health", status: "warn", message: err instanceof Error ? err.message : String(err), fix: "periksa direktori bank memori (~/.config/opencode/memory dan <proyek>/.agent-memory)" })
+    }
     // Kode diagnostik stabil dipetakan sekali di jalur keluar (nama check =
     // kunci): kode tidak pernah berubah walau urutan/isi pemeriksaan bergeser.
     const DOCTOR_CODES: Record<string, string> = {
@@ -799,6 +831,7 @@ function buildTools(state: State) {
       skills: "REV-DOC-005",
       scanner_selftest: "REV-DOC-006",
       version_consistency: "REV-DOC-007",
+      memory_health: "REV-DOC-009",
     }
     for (const c of checks) c.code = DOCTOR_CODES[c.name] ?? "REV-DOC-000"
     const ok = !checks.some((c) => c.status === "fail")
@@ -1127,7 +1160,7 @@ export default Plugin.define({
       editor.add({
         name: "doctor",
         description:
-          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, package/tag version consistency, and context-budget sanity (compaction/tool_output). Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
+          "Health-check the local plugin ecosystem: schema burden of installed plugins (from schema audit), latest plugin load failures in the server log (latest run only, exact totals), log size, config structure, skill specs, a planted-fixture scanner selftest, package/tag version consistency, context-budget sanity (compaction/tool_output), and session-memory bank health (exact duplicates, contradictory duplicate keys, corrupt lines, handoffs missing required parts). Each check reports a stable diagnostic code (REV-DOC-00x), PASS/WARN/FAIL status, and a concrete fix command where one applies. Read-only.",
         input: { type: "object", properties: {}, additionalProperties: false },
         output: {
           type: "object",

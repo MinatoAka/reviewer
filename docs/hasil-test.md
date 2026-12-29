@@ -378,3 +378,29 @@ dari log CI run 52086067759); typecheck bersih (CI).
 Suite: tests 76, suites 16, pass 76, fail 0 (duration_ms 12195.520587
 dari log CI run 52435746016); typecheck bersih (CI). Live:
 doctor ok:true, 8 check pass termasuk REV-DOC-008 context_budget.
+
+## v0.22.2 — check memory_health (REV-DOC-009) di doctor
+
+- Check doctor baru `memory_health` (REV-DOC-009) dari helper murni
+  `checkMemoryHealth` (`src/memory-check.ts`, pola `validateSkills`):
+  bank proyek (`<root>/.agent-memory/`) + bank global
+  (`$XDG_CONFIG_HOME/opencode/memory`, fallback
+  `~/.config/opencode/memory`) dibaca read-only. Temuan: konten
+  duplikat persis lintas key (hash SHA-256 trim+lowercase, sama
+  dengan plugin memory, menghormati `content_hash` tersimpan), key
+  ganda berkonten berbeda (kontradiktif), baris korup di
+  `memories.jsonl`, dan `handoff.json` tanpa bagian wajib
+  (`goal`/`done`/`decisions`/`next`). Ketiadaan handoff di tengah
+  sesi adalah keadaan normal dan tidak ditandai. Semua temuan =
+  warn dengan fix ke plugin memory (`memory_record` /
+  `memory_handoff` / `memory_prune`); tidak ada jalur fail khusus,
+  konsisten dengan check lain yang hanya fail atas kegagalan
+  pemeriksaan itu sendiri. Tanpa bank terdeteksi = pass.
+- Smoke data nyata: bank global mesin ini 56 entri, 0 korup, 0 isu.
+- Test baru (7 unit `checkMemoryHealth`: bersih, duplikat lintas
+  key ternormalisasi, key kontradiktif, baris korup, handoff tak
+  lengkap, handoff korup, tanpa bank) + kehadiran `memory_health`
+  REV-DOC-009 di checks doctor.
+
+Suite: tests 83, suites 17, pass 83, fail 0 (duration_ms
+117340.794747 lokal, log suite penuh); typecheck bersih.

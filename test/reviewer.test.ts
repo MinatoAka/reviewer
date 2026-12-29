@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process"
 import plugin, { detectReviewIntent, extractLatestUserText, resolveOptions } from "../src/index.ts"
 import { auditSchemas } from "../src/schema-audit.ts"
 import { parseJsoncText, validateContextBudget, validateOpencodeConfig, validateSkills } from "../src/config-check.ts"
+import { checkMemoryHealth } from "../src/memory-check.ts"
 import { parseTokeiJson } from "../src/loc.ts"
 import { classifyAreas, collectCodeFiles, compareVariants, detectRepoRoot, findGitIndexLock, parseAstGrepStream, parseGoLintLines, reviewerScope, scanCode, scanDatabase, scanSecurity, scanPerformance, scanNaming, type CodeFile } from "../src/review.ts"
 
@@ -754,6 +755,74 @@ describe("schema audit + log summary", () => {
     assert.ok(names.includes("config_structure"), JSON.stringify(names))
     assert.ok(names.includes("context_budget"), JSON.stringify(names))
     assert.ok(names.includes("skills"), JSON.stringify(names))
+    assert.ok(names.includes("memory_health"), JSON.stringify(names))
+    const memCheck = out.checks.find((c: any) => c.name === "memory_health")
+    assert.equal(memCheck?.code, "REV-DOC-009", JSON.stringify(memCheck))
+  })
+})
+
+describe("memory-check: kesehatan bank memori sesi (REV-DOC-009)", () => {
+  function bank(entries: Array<Record<string, unknown>>, extra?: { corruptLine?: boolean; handoff?: unknown; rawHandoff?: string }): string {
+    const dir = tempRoot()
+    const lines = entries.map((e) => JSON.stringify(e))
+    if (extra?.corruptLine) lines.push("{ini bukan json")
+    fs.writeFileSync(path.join(dir, "memories.jsonl"), lines.join("\n") + "\n")
+    if (extra?.rawHandoff !== undefined) fs.writeFileSync(path.join(dir, "handoff.json"), extra.rawHandoff)
+    else if (extra?.handoff !== undefined) fs.writeFileSync(path.join(dir, "handoff.json"), JSON.stringify(extra.handoff))
+    return dir
+  }
+  const ent = (key: string, content: string) => ({ key, content, tags: [], createdAt: "", updatedAt: "", uses: 0 })
+
+  test("bank bersih: tanpa isu, entri terhitung", () => {
+    const dir = bank([ent("a", "fakta satu"), ent("b", "fakta dua")], {
+      handoff: { goal: "g", done: ["d"], decisions: ["x"], files: [], next: ["n"], pitfalls: [], savedAt: "" },
+    })
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.deepEqual(r.issues, [])
+    assert.equal(r.banks.length, 1)
+    assert.equal(r.banks[0].entries, 2)
+    assert.equal(r.banks[0].corrupt_lines, 0)
+  })
+
+  test("konten duplikat persis lintas key (normalisasi trim+lowercase) terdeteksi", () => {
+    const dir = bank([ent("a", "Isi Sama"), ent("b", "  isi sama ")])
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.equal(r.issues.length, 1, JSON.stringify(r.issues))
+    assert.match(r.issues[0].message, /duplikat persis.*a = b/)
+  })
+
+  test("key ganda berkonten berbeda dilaporkan sebagai kontradiktif", () => {
+    const dir = bank([ent("satu", "versi lama"), ent("satu", "versi baru")])
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.equal(r.issues.length, 1, JSON.stringify(r.issues))
+    assert.match(r.issues[0].message, /key ganda/)
+    assert.match(r.issues[0].message, /kontradiktif/)
+  })
+
+  test("baris korup dihitung dan dilaporkan", () => {
+    const dir = bank([ent("a", "fakta")], { corruptLine: true })
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.equal(r.banks[0].corrupt_lines, 1)
+    assert.match(r.issues[0].message, /1 baris korup/)
+  })
+
+  test("handoff tanpa bagian wajib dilaporkan per bagian yang hilang", () => {
+    const dir = bank([ent("a", "fakta")], { handoff: { goal: "g", done: ["d"], decisions: [], files: [], pitfalls: [], savedAt: "" } })
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.equal(r.issues.length, 1, JSON.stringify(r.issues))
+    assert.match(r.issues[0].message, /tanpa bagian wajib: decisions, next/)
+  })
+
+  test("handoff.json korup dilaporkan, bukan dilempar", () => {
+    const dir = bank([ent("a", "fakta")], { rawHandoff: "{rusak" })
+    const r = checkMemoryHealth([{ label: "proyek", dir }])
+    assert.equal(r.issues.length, 1, JSON.stringify(r.issues))
+    assert.match(r.issues[0].message, /handoff\.json tidak bisa diparse/)
+  })
+
+  test("tanpa bank: hasil kosong tanpa isu", () => {
+    const r = checkMemoryHealth([{ label: "proyek", dir: path.join(tempRoot(), "tidak-ada") }])
+    assert.deepEqual(r, { banks: [], issues: [] })
   })
 })
 
