@@ -1926,6 +1926,7 @@ describe("session-audit: disiplin sesi (REV-DOC-010) + coverage AGENTS.md (REV-D
       `  ${JSON.stringify(part("shell", { command: "go test ./internal/x -run TestY" }))},`,
       `  ${JSON.stringify(part("shell", { command: "go vet ./... && go test ./... -count=1" }))},`,
       `  ${JSON.stringify(part("execute", { code: "await tools.builder.test_cmd({})" }))},`,
+      `  ${JSON.stringify(part("shell", { command: "npm test > /tmp/opencode/suite.log 2>&1" }))},`,
       `  ${JSON.stringify(part("read", { path: "src/main.go" }))},`,
       "]",
       "for i, p in enumerate(parts):",
@@ -1938,8 +1939,8 @@ describe("session-audit: disiplin sesi (REV-DOC-010) + coverage AGENTS.md (REV-D
     if (!r.ok) return
     assert.equal(r.sessions.length, 1)
     const s = r.sessions[0]
-    assert.equal(s.calls, 6, JSON.stringify(s))
-    assert.equal(s.shell_calls, 4)
+    assert.equal(s.calls, 7, JSON.stringify(s))
+    assert.equal(s.shell_calls, 5)
     assert.equal(s.shell_reads, 2)
     assert.equal(s.full_suite, 1)
     assert.equal(s.chained, 1)

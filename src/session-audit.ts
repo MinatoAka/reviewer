@@ -72,12 +72,18 @@ try:
                     row["chained"] += 1
                 segs = [s.strip() for s in re.split(r"&&|\\|\\||;|\\|", cmd) if s.strip()]
                 first = segs[0] if segs else ""
+                # Pengecualian resmi aturan global: suite penuh yang
+                # di-redirect ke file .log (detached demi angka docs)
+                # bukan pelanggaran — jangan dihitung.
+                detached_to_log = bool(re.search(r">>?\\s*\\S+\\.log\\b", cmd))
                 follows = bool(re.search(r"(^|\\s)(-\\S*f\\S*|--follow)", first)) and bool(re.search(r"\\b(tail|head)\\b", first))
                 is_read = bool(re.match(r"(cat|head|tail)\\s+(?:-\\S+\\s+)*[^\\s-]", first)) and ">" not in first and "<<" not in first and not follows
                 is_sed_print = bool(re.match(r"sed\\s", first)) and not re.search(r"(^|\\s)-i(\\s|$)", first) and ">" not in first and bool(re.search(r"(^|\\s)-n\\b", first) or re.search(r"['\\\"][^'\\\"]*p['\\\"]", first))
                 if is_read or is_sed_print:
                     row["shell_reads"] += 1
                 for seg in segs:
+                    if detached_to_log:
+                        break
                     if re.match(r"go\\s+test\\b", seg) and "..." in seg and not re.search(r"(^|\\s)-run\\b", seg):
                         row["full_suite"] += 1; break
                     if re.match(r"(npm|pnpm|yarn|bun)\\s+(run\\s+)?test\\b", seg):

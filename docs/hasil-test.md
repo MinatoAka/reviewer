@@ -446,3 +446,17 @@ Suite: tests 87, suites 18, pass 87, fail 0 (duration_ms
 
 Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
 84939.352623 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.2 — REV-DOC-010 kecualikan suite detached ke file log
+
+- Audit disiplin sesi tidak lagi menghitung suite penuh yang
+  di-redirect ke file `.log` sebagai pelanggaran: itu pola resmi
+  aturan global (suite penuh lokal hanya untuk angka
+  `docs/hasil-test.md`, detached ke file log). Suite tanpa
+  redirect log tetap ditandai seperti sebelumnya.
+- Test fixture diperbarui: part `npm test > /tmp/opencode/suite.log`
+  tidak menaikkan hitungan suite; suite tanpa redirect tetap
+  terhitung.
+
+Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
+73833.74419 lokal, log suite penuh); typecheck bersih.
