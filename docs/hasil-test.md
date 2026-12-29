@@ -360,3 +360,21 @@ pass 74, fail 0 (duration_ms 80528.57273); typecheck bersih.
 
 Suite: tests 75, suites 16, pass 75, fail 0 (duration_ms 10549.343374
 dari log CI run 52086067759); typecheck bersih (CI).
+
+## v0.22.1 — check context_budget (REV-DOC-008) di doctor
+
+- Validator baru `validateContextBudget` untuk `compaction`
+  (auto boolean, buffer persen 0–100, keep.tokens bulat positif)
+  dan `tool_output` (max_lines/max_bytes bulat positif); ikut
+  diperiksa `validateOpencodeConfig` (REV-DOC-004) dan sebagai
+  check doctor tersendiri `context_budget` REV-DOC-008.
+- Tipe salah = error/fail; nilai ekstrem (keep.tokens > 1jt,
+  max_lines > 20000, max_bytes > 1MB) = warning. Config live
+  wajar (buffer "20%", keep 8000, 500 baris/12288 byte) lolos.
+- Test baru: `validateContextBudget` (wajar lolos, 5 tipe salah
+  error, ekstrem warning, tanpa section = default bersih) +
+  kehadiran `context_budget` di checks doctor.
+
+Suite: tests 76, suites 16, pass 76, fail 0 (duration_ms 12195.520587
+dari log CI run 52435746016); typecheck bersih (CI). Live:
+doctor ok:true, 8 check pass termasuk REV-DOC-008 context_budget.
