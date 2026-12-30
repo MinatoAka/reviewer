@@ -83,6 +83,7 @@ const LANG_BY_EXT: Record<string, string> = {
   ".kt": "Kotlin",
   ".kts": "Kotlin",
   ".scala": "Scala",
+  ".v": "V",
   ".lua": "Lua",
   ".pl": "Perl",
   ".r": "R",
@@ -106,6 +107,7 @@ const LINE_COMMENT_PREFIXES: Record<string, string[]> = {
   Swift: ["//"],
   Kotlin: ["//"],
   Scala: ["//"],
+  V: ["//"],
   Python: ["#"],
   Shell: ["#"],
   Ruby: ["#"],
@@ -129,6 +131,7 @@ const BLOCK_COMMENT_PAIRS: Record<string, [string, string]> = {
   Swift: ["/*", "*/"],
   Kotlin: ["/*", "*/"],
   Scala: ["/*", "*/"],
+  V: ["/*", "*/"],
   CSS: ["/*", "*/"],
   SCSS: ["/*", "*/"],
   HTML: ["<!--", "-->"],
@@ -316,6 +319,55 @@ export function parseTokeiJson(
       return false
     }
   }
+  // Ekstensi .v bertabrakan: tokei mengklasifikasikannya sebagai Coq.
+  // File yang isinya terbaca sebagai V (module/fn/mut/:= tanpa token
+  // vernakular Coq) dihitung ulang sebagai V secara native dan
+  // dipindahkan dari bucket Coq — tanpa ini proyek V selalu tampil
+  // sebagai bahasa yang salah di mesin yang punya tokei.
+  const looksLikeV = (text: string): boolean => {
+    const coqHits = (text.match(/\b(Theorem|Lemma|Proof|Qed|Definition|Inductive|Fixpoint|Require\s+Import)\b/g) ?? []).length
+    const vHits = (text.match(/(^|\n)\s*(?:module\s+\w+|fn\s+\w+\s*\(|pub\s+fn\s|mut\s+\w+\s*:=|import\s+\w+)/g) ?? []).length
+    return vHits > coqHits
+  }
+  const countVText = (text: string): { code: number; comments: number; blanks: number; lines: number } => {
+    const lines = text.split("\n")
+    if (lines.length && lines[lines.length - 1] === "") lines.pop()
+    let code = 0
+    let comments = 0
+    let blanks = 0
+    let inBlock = false
+    for (const raw of lines) {
+      const t = raw.trim()
+      if (inBlock) {
+        comments++
+        if (t.includes("*/")) inBlock = false
+        continue
+      }
+      if (!t) {
+        blanks++
+      } else if (t.startsWith("//")) {
+        comments++
+      } else if (t.startsWith("/*")) {
+        comments++
+        if (!t.includes("*/")) inBlock = true
+      } else {
+        code++
+      }
+    }
+    return { code, comments, blanks, lines: lines.length }
+  }
+  const vFileStats = new Map<string, { code: number; comments: number; blanks: number; lines: number }>()
+  if (rootAbs && data.Coq?.reports?.length) {
+    for (const r of data.Coq.reports) {
+      const name = typeof r.name === "string" ? r.name : ""
+      if (!name.toLowerCase().endsWith(".v")) continue
+      const abs = path.isAbsolute(name) ? name : path.join(rootAbs, name)
+      try {
+        const text = fs.readFileSync(abs, "utf8")
+        if (looksLikeV(text)) vFileStats.set(name, countVText(text))
+      } catch {}
+    }
+  }
   const accumulate = (node: TokeiNode, acc: { code: number; comments: number; blanks: number; lines: number }) => {
     const code = Number(node.code ?? 0) || 0
     const comments = Number(node.comments ?? 0) || 0
@@ -327,6 +379,7 @@ export function parseTokeiJson(
     acc.lines += Number(node.lines ?? 0) || code + comments + blanks
     for (const child of Object.values(node.children ?? {})) accumulate(child, acc)
   }
+  const vBuckets: Array<{ name: string; code: number; comments: number; blanks: number; lines: number }> = []
   for (const [name, node] of Object.entries(data)) {
     if (name === "Total" || !node || typeof node !== "object") continue
     const acc = { code: 0, comments: 0, blanks: 0, lines: 0 }
@@ -342,10 +395,28 @@ export function parseTokeiJson(
         acc.lines = Math.max(0, acc.lines - lines)
         continue
       }
+      const vStats = typeof r.name === "string" ? vFileStats.get(r.name) : undefined
+      if (vStats) {
+        acc.code = Math.max(0, acc.code - code)
+        acc.comments = Math.max(0, acc.comments - (Number(r.stats?.comments ?? 0) || 0))
+        acc.blanks = Math.max(0, acc.blanks - (Number(r.stats?.blanks ?? 0) || 0))
+        acc.lines = Math.max(0, acc.lines - lines)
+        vBuckets.push({ name: String(r.name), ...vStats })
+        continue
+      }
       fileCount++
       if (typeof r.name === "string") topFiles.push({ file: r.name, lines, code })
     }
+    if (name === "Coq" && fileCount === 0 && vBuckets.length) continue
     languages.push({ language: name, files: fileCount, ...acc })
+  }
+  if (vBuckets.length) {
+    const sum = vBuckets.reduce(
+      (s, b) => ({ code: s.code + b.code, comments: s.comments + b.comments, blanks: s.blanks + b.blanks, lines: s.lines + b.lines }),
+      { code: 0, comments: 0, blanks: 0, lines: 0 },
+    )
+    languages.push({ language: "V", files: vBuckets.length, ...sum })
+    for (const b of vBuckets) topFiles.push({ file: b.name, lines: b.lines, code: b.code })
   }
   languages.sort((a, b) => b.code - a.code || b.lines - a.lines)
   topFiles.sort((a, b) => b.lines - a.lines)

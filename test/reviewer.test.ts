@@ -598,6 +598,24 @@ describe("loc (statistik baris per bahasa)", () => {
       process.env.PATH = prevPath
     }
   })
+
+  test("native fallback mengenal .v sebagai bahasa V (komentar // dan /* */)", async () => {
+    const root = tempRoot()
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    git("init", "-b", "main")
+    git("config", "user.email", "t@e.c")
+    git("config", "user.name", "T")
+    fs.writeFileSync(path.join(root, "main.v"), "module main\n\n// komentar\n/* blok\nlanjut */\nfn main() {}\n")
+    git("add", "-A")
+    const { call } = await loadPlugin(root)
+    const out = await call("reviewer_loc", {})
+    assert.equal(out.ok, true, JSON.stringify(out))
+    const v = out.languages.find((l: any) => l.language === "V")
+    assert.ok(v, JSON.stringify(out.languages))
+    assert.equal(v.files, 1)
+    assert.equal(v.code, 2)
+    assert.ok(v.comments >= 2, JSON.stringify(v))
+  })
 })
 
 describe("schema audit + log summary", () => {

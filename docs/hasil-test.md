@@ -460,3 +460,20 @@ Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
 
 Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
 73833.74419 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.3 — dukungan V pada reviewer_loc (remap .v Coq→V)
+
+- Ekstensi `.v` bertabrakan dengan Coq di tokei: proyek V selalu
+  dilaporkan sebagai bahasa yang salah bila tokei terpasang.
+  `parseTokeiJson` kini mengklasifikasi ulang file `.v` dari
+  bucket Coq berbasis isi (token V `module/fn/mut/:=/import` vs
+  vernakular Coq `Theorem/Proof/Qed/…`), menghitung ulang file
+  terklasifikasi-V secara native, dan memindahkannya ke bucket V
+  (bucket Coq yang kosong dibuang). Jalur native juga mengenal
+  `.v` → V dengan komentar `//` dan `/* */`.
+- Test baru (1): file `main.v` campuran kode+komentar blok
+  terdeteksi sebagai V dengan hitungan benar di kedua jalur
+  (tokei terpasang maupun native).
+
+Suite: tests 89, suites 18, pass 89, fail 0 (duration_ms
+70271.562942 lokal, log suite penuh); typecheck bersih.
