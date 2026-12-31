@@ -17,11 +17,11 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 90
+ℹ tests 91
 ℹ suites 18
-ℹ pass 90
+ℹ pass 91
 ℹ fail 0
-ℹ duration_ms 76999.976169
+ℹ duration_ms 81944.761114
 ```
 
 (Angka commit pertama adalah 39 test/4 suite; jejak per versi di
@@ -488,3 +488,15 @@ Suite: tests 89, suites 18, pass 89, fail 0 (duration_ms
   — verifikasi scanner mendeteksi file V dan risiko injeksi command.
 - Suite: tests 90, suites 18, pass 90, fail 0 (duration_ms
 76999.976169 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.5 — generate docs/tools.md dari skema terdaftar
+
+- `scripts/generate-docs.mjs` (pola builder/otf/deployer): memuat
+  plugin dengan ctx mock harness test, merender 17 tool ke
+  `docs/tools.md` (hasil generate dikomit).
+- `npm run docs:gen` meregenerasi; `npm run docs:check` gagal bila
+  drift. CI menjalankan `docs:check` sebelum suite, dan tes penjaga
+  baru menjalankan mode `--check` yang sama di suite.
+- Test baru (1): `docs/tools.md tidak drift dari skema terdaftar`.
+- Suite: tests 91, suites 18, pass 91, fail 0 (duration_ms
+81944.761114 lokal, log suite penuh); typecheck bersih.
