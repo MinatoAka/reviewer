@@ -17,11 +17,11 @@ npm run typecheck # tsc --noEmit
 Hasil:
 
 ```text
-ℹ tests 59
-ℹ suites 15
-ℹ pass 59
+ℹ tests 90
+ℹ suites 18
+ℹ pass 90
 ℹ fail 0
-ℹ duration_ms 47547.923211
+ℹ duration_ms 76999.976169
 ```
 
 (Angka commit pertama adalah 39 test/4 suite; jejak per versi di
@@ -477,3 +477,14 @@ Suite: tests 88, suites 18, pass 88, fail 0 (duration_ms
 
 Suite: tests 89, suites 18, pass 89, fail 0 (duration_ms
 70271.562942 lokal, log suite penuh); typecheck bersih.
+
+## v0.23.4 — collector .V + os.execute risk + CODE_EXTS update (2026-12-31)
+
+- `CODE_EXTS` kini memuat `.v` sehingga scanner code/security menemukan file V
+  dan melaporkan `incomplete_marker` / `command_injection_risk` untuk repo V.
+- Polisi baru `os.execute` di `SECURITY_LINE_PATTERNS` mendeteksi perintah shell
+  dibangun dari interpolasi V (`os.execute(...)`) sebagai command_injection_risk.
+- Tes tambahan: `collectCodeFiles menyertakan file .v dan scanCode menemukannya`
+  — verifikasi scanner mendeteksi file V dan risiko injeksi command.
+- Suite: tests 90, suites 18, pass 90, fail 0 (duration_ms
+76999.976169 lokal, log suite penuh); typecheck bersih.

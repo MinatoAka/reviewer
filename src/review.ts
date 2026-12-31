@@ -768,6 +768,9 @@ const CODE_EXTS = new Set([
   ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
   ".py", ".go", ".java", ".kt", ".kts", ".rs", ".rb", ".php", ".cs",
   ".swift", ".c", ".h", ".cpp", ".hpp", ".scala", ".sh", ".bash", ".sql",
+  // .v (V lang): tanpa ini scanner melaporkan files_scanned 0 untuk
+  // repo V sehingga "0 findings" bukan bukti bersih (31 Des 2026).
+  ".v",
 ])
 
 // --- cache konten file -----------------------------------------------------
@@ -916,6 +919,7 @@ export function scanCode(files: CodeFile[]): Finding[] {
 const SECURITY_LINE_PATTERNS: { type: string; severity: Finding["severity"]; regex: RegExp; message: string }[] = [
   { type: "sql_injection_risk", severity: "high", regex: /\b(SELECT\b[^;\n]*\bFROM\b|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b[^;\n]*(["'`]\s*\+|\+\s*["'`]|\$\{)/i, message: "query SQL dibangun dengan konkatenasi/interpolasi — pakai parameter binding" },
   { type: "command_injection_risk", severity: "high", regex: /\b(exec|execSync|system|popen|shell_exec|Runtime\.exec|os\.system)\s*\([^)]*(\+|`|\$\{)/, message: "perintah shell dibangun dari interpolasi — risiko command injection" },
+  { type: "command_injection_risk", severity: "high", regex: /\bos\.execute\s*\([^)]*(\+|`|\$\{)/, message: "perintah shell dibangun dari interpolasi (os.execute V) — risiko command injection" },
   { type: "weak_crypto", severity: "high", regex: /(createHash\s*\(\s*['"](md5|sha1)['"]|hashlib\.(md5|sha1)\s*\(|MessageDigest\.getInstance\(\s*["'](MD5|SHA-?1)["']|Cipher\.getInstance\(\s*["'][^"']*(DES|RC4|ECB))/i, message: "algoritma kripto lemah (MD5/SHA1/DES/RC4/ECB) terdeteksi" },
   { type: "insecure_random", severity: "high", regex: /Math\.random\s*\(/, message: "Math.random terdeteksi — periksa apakah dipakai untuk token/ID sensitif (pakai crypto random)" },
   { type: "tls_verify_disabled", severity: "high", regex: /(verify\s*=\s*False|rejectUnauthorized\s*:\s*false|InsecureSkipVerify\s*:\s*true|verify\s*:\s*false)/i, message: "verifikasi TLS dimatikan — koneksi bisa diintip/dipalsukan" },

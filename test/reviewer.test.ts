@@ -1068,6 +1068,19 @@ describe("scanner code/security/performance/style", () => {
     assert.deepEqual(files.map((f) => f.rel), ["a.go"])
   })
 
+  test("collectCodeFiles menyertakan file .v dan scanCode menemukannya", () => {
+    const root = tempRoot()
+    fs.mkdirSync(path.join(root, "vtui"), { recursive: true })
+    fs.writeFileSync(path.join(root, "vtui", "main.v"), "module main\n// TODO: rapikan\nfn main() { println('halo') }\n")
+    fs.writeFileSync(path.join(root, "vtui", "exec.v"), "module main\nfn run(name string) { os.execute('echo ' + name) }\n")
+    const { files } = collectCodeFiles(root, ["vtui/main.v", "vtui/exec.v"])
+    assert.deepEqual(files.map((f) => f.rel), ["vtui/main.v", "vtui/exec.v"])
+    const findings = scanCode(files)
+    assert.ok(findings.some((f) => f.type === "incomplete_marker"), JSON.stringify(findings))
+    const secFindings = scanSecurity(files)
+    assert.ok(secFindings.some((f) => f.type === "command_injection_risk"), JSON.stringify(secFindings))
+  })
+
   test("cache file reviewer: panggilan kedua memakai cache, edit file terbaca ulang", async () => {
     const { clearFileCacheForTests } = await import("../src/review.ts")
     clearFileCacheForTests()
